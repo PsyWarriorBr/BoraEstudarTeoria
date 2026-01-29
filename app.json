@@ -1,0 +1,43 @@
+{
+  "expo": {
+    "name": "CordaNaVeia",
+    "slug": "app-trae",
+    "version": "1.0.0",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0B0F14"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.psywarrior.apptrae",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "O afinador precisa ouvir o som do instrumento para funcionar."
+      }
+    },
+    "android": {
+      "package": "com.psywarrior.apptrae",
+      "permissions": [
+        "RECORD_AUDIO"
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon_foreground.png",
+        "backgroundColor": "#0B0F14"
+      },
+      "edgeToEdgeEnabled": true,
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "e3762578-063c-4e00-882a-c3216138c3f4"
+      }
+    }
+  }
+}

@@ -1,0 +1,54 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="bg_grad" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(512 512) rotate(90) scale(724.077)">
+      <stop stop-color="#1E2433" />
+      <stop offset="1" stop-color="#0B0B0F" />
+    </radialGradient>
+    <linearGradient id="guitar_grad" x1="320" y1="260" x2="720" y2="840" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#35B4FF" />
+      <stop offset="1" stop-color="#0070C9" />
+    </linearGradient>
+  </defs>
+
+  <rect x="64" y="64" width="896" height="896" rx="220" fill="url(#bg_grad)" />
+
+  <g opacity="0.2" transform="translate(120 60) scale(0.9)">
+    <path d="M685.7 672c0 88.4-71.6 160-160 160s-160-71.6-160-160c0-38.6 13.6-74.2 36.4-101.9 4.3-5.2 9.1-10 14.2-14.4 53.6-46.6 119.5-103.9 119.5-187.7 0-44.2-35.8-80-80-80-44.2 0-80 35.8-80 80 0 20.3 7.6 38.8 20.1 52.9 2.1 2.4 4.4 4.6 6.8 6.6 3.9 3.2 7.2 7.1 9.8 11.5 5.5 9.5 8.4 20.3 8.4 31.4 0 35.3-28.7 64-64 64-35.3 0-64-28.7-64-64 0-20.3 7.6-38.8 20.1-52.9 2.1-2.4 4.4-4.6 6.8-6.6 25.3-21.9 41.3-53.9 41.3-89.5 0-66.3-53.7-120-120-120-66.3 0-120 53.7-120 120 0 66.3 53.7 120 120 120 20.3 0 39.4-5 56.4-13.8-3.9 6.8-6.2 14.6-6.2 23 0 26.5 21.5 48 48 48 26.5 0 48-21.5 48-48 0-8.4-2.3-16.2-6.2-23 17-8.8 36.1-13.8 56.4-13.8 66.3 0 120 53.7 120 120z"
+      fill="#FFFFFF" />
+  </g>
+
+  <g transform="translate(0,-40)">
+    <g>
+      <path d="M512 840C612 840 692 760 692 660C692 590 656 542 626 512C656 482 692 434 692 364C692 264 612 184 512 184C412 184 332 264 332 364C332 434 368 482 398 512C368 542 332 590 332 660C332 760 412 840 512 840Z"
+        fill="url(#guitar_grad)" />
+      <rect x="484" y="160" width="56" height="520" rx="16" fill="#10141D" />
+      <g stroke="#E4ECFF" stroke-width="3" opacity="0.85">
+        <line x1="494" y1="160" x2="494" y2="680" />
+        <line x1="504" y1="160" x2="504" y2="680" />
+        <line x1="514" y1="160" x2="514" y2="680" />
+        <line x1="524" y1="160" x2="524" y2="680" />
+      </g>
+      <circle cx="512" cy="640" r="40" fill="#05060A" stroke="#202633" stroke-width="4" />
+    </g>
+
+    <g transform="translate(260,260)">
+      <circle cx="140" cy="130" r="70" fill="#F7D7C5" />
+      <rect x="95" y="120" width="90" height="80" rx="40" fill="#F7D7C5" />
+      <path d="M90 120C100 80 130 60 140 60C150 60 180 80 190 120" stroke="#F5C09A" stroke-width="16"
+        stroke-linecap="round" />
+      <path d="M118 140C124 148 132 152 140 152C148 152 156 148 162 140" stroke="#E28A6F" stroke-width="6"
+        stroke-linecap="round" />
+      <circle cx="122" cy="132" r="6" fill="#3B2A2A" />
+      <circle cx="158" cy="132" r="6" fill="#3B2A2A" />
+      <path d="M108 190C120 210 160 210 172 190" stroke="#E28A6F" stroke-width="6" stroke-linecap="round" />
+      <path d="M210 210C230 210 246 228 246 248C246 266 232 280 214 280L176 244L210 210Z" fill="#34C759" />
+    </g>
+
+    <path d="M180 520C240 500 290 480 350 470C410 460 460 462 520 474C580 486 620 502 684 528"
+      stroke="#FF4A5F" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M340 472L366 452L392 478L418 446L446 472" stroke="#FF4A5F" stroke-width="10"
+      stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>
+

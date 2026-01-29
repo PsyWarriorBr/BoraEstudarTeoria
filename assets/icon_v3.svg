@@ -1,0 +1,36 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="bg_grad_v3" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(512 512) rotate(90) scale(724.077)">
+      <stop stop-color="#121827" />
+      <stop offset="1" stop-color="#020308" />
+    </radialGradient>
+    <linearGradient id="guitar_grad_v3" x1="320" y1="260" x2="720" y2="840" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#44D1FF" />
+      <stop offset="1" stop-color="#00A2FF" />
+    </linearGradient>
+  </defs>
+
+  <rect x="80" y="80" width="864" height="864" rx="220" fill="url(#bg_grad_v3)" />
+
+  <g transform="translate(0,-40)">
+    <g opacity="0.95">
+      <path d="M512 836C606 836 682 760 682 666C682 602 652 558 624 532C652 504 682 458 682 394C682 300 606 224 512 224C418 224 342 300 342 394C342 458 372 504 400 532C372 558 342 602 342 666C342 760 418 836 512 836Z"
+        fill="url(#guitar_grad_v3)" />
+      <rect x="488" y="206" width="48" height="500" rx="16" fill="#121725" />
+      <g stroke="#E6F4FF" stroke-width="3" opacity="0.9">
+        <line x1="496" y1="206" x2="496" y2="706" />
+        <line x1="506" y1="206" x2="506" y2="706" />
+        <line x1="516" y1="206" x2="516" y2="706" />
+        <line x1="526" y1="206" x2="526" y2="706" />
+      </g>
+      <circle cx="512" cy="646" r="40" fill="#05060A" stroke="#202633" stroke-width="4" />
+    </g>
+
+    <path d="M164 538C228 512 284 496 344 488C404 480 462 482 524 494C586 506 630 522 694 548"
+      stroke="#FF4A5F" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M332 492L356 474L380 498L404 470L430 492" stroke="#FF4A5F" stroke-width="10"
+      stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>
+

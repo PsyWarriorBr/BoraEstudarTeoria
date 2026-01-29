@@ -1,0 +1,46 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="bg_grad_v2" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(512 512) rotate(90) scale(724.077)">
+      <stop stop-color="#141825" />
+      <stop offset="1" stop-color="#05060A" />
+    </radialGradient>
+    <linearGradient id="guitar_grad_v2" x1="320" y1="260" x2="720" y2="840" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2FD2FF" />
+      <stop offset="1" stop-color="#0A8FD8" />
+    </linearGradient>
+  </defs>
+
+  <rect x="80" y="80" width="864" height="864" rx="220" fill="url(#bg_grad_v2)" />
+
+  <g transform="translate(0,-40)">
+    <g opacity="0.85">
+      <path d="M512 836C608 836 684 760 684 664C684 598 652 552 624 524C652 496 684 450 684 384C684 288 608 212 512 212C416 212 340 288 340 384C340 450 372 496 400 524C372 552 340 598 340 664C340 760 416 836 512 836Z"
+        fill="url(#guitar_grad_v2)" />
+      <rect x="486" y="192" width="52" height="500" rx="16" fill="#111623" />
+      <g stroke="#E5F2FF" stroke-width="3" opacity="0.9">
+        <line x1="496" y1="192" x2="496" y2="692" />
+        <line x1="506" y1="192" x2="506" y2="692" />
+        <line x1="516" y1="192" x2="516" y2="692" />
+        <line x1="526" y1="192" x2="526" y2="692" />
+      </g>
+      <circle cx="512" cy="640" r="38" fill="#05060A" stroke="#202633" stroke-width="4" />
+    </g>
+
+    <g opacity="0.7" transform="translate(620,260) scale(0.7)">
+      <circle cx="140" cy="130" r="70" fill="#F7D7C5" />
+      <rect x="95" y="120" width="90" height="80" rx="40" fill="#F7D7C5" />
+      <path d="M90 120C100 84 128 66 140 66C152 66 180 84 190 120" stroke="#F5C09A" stroke-width="14"
+        stroke-linecap="round" />
+      <circle cx="122" cy="132" r="5.5" fill="#3B2A2A" />
+      <circle cx="158" cy="132" r="5.5" fill="#3B2A2A" />
+      <path d="M118 182C128 194 152 194 162 182" stroke="#E28A6F" stroke-width="5" stroke-linecap="round" />
+    </g>
+
+    <path d="M164 538C228 512 284 496 344 488C404 480 462 482 524 494C586 506 630 522 694 548"
+      stroke="#FF4A5F" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M332 492L356 474L380 498L404 470L430 492" stroke="#FF4A5F" stroke-width="9"
+      stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>
+
