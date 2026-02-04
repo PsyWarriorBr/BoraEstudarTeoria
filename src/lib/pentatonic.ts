@@ -36,3 +36,16 @@ export function getPentatonicScale(
         
     return intervals.map(interval => (rootIndex + interval) % 12);
 }
+
+/**
+ * Returns the "Blue Note" index for the given pentatonic scale.
+ * - Major Pentatonic: b3 (Interval 3)
+ * - Minor Pentatonic: b5 (Interval 6)
+ */
+export function getPentatonicBlueNote(
+    rootIndex: number,
+    type: PentatonicType
+): number {
+    const interval = type === 'major' ? 3 : 6;
+    return (rootIndex + interval) % 12;
+}

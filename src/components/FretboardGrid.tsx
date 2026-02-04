@@ -24,6 +24,7 @@ interface Props {
   spelledScaleNames?: string[];
   octaveShift?: 0 | 12;
   forceFit?: boolean;
+  overrideRange?: { min: number; max: number };
 }
 
 const clamp = (val: number, min: number, max: number) => Math.min(Math.max(val, min), max);
@@ -52,7 +53,7 @@ type ViewportMetrics = {
   isWindowed: boolean;
 };
 
-const FretboardGrid = forwardRef<FretboardGridRef, Props>(({ shapeNotes, showAllNotes, rootNoteIndex, activeNotePosition, isPlaying, noteNamePreference = 'sharp', spelledScaleNames, octaveShift = 0, forceFit }, ref) => {
+const FretboardGrid = forwardRef<FretboardGridRef, Props>(({ shapeNotes, showAllNotes, rootNoteIndex, activeNotePosition, isPlaying, noteNamePreference = 'sharp', spelledScaleNames, octaveShift = 0, forceFit, overrideRange }, ref) => {
   const { theme } = useTheme();
   const [gridSize, setGridSize] = useState({ width: 0, height: 0 });
   const [manualWindowStart, setManualWindowStart] = useState<number | null>(null);
@@ -77,6 +78,15 @@ const FretboardGrid = forwardRef<FretboardGridRef, Props>(({ shapeNotes, showAll
       .filter(n => n.fret >= 0 && n.fret <= FRET_COUNT);
   }, [shapeNotes, effectiveOctaveShift]);
 
+  // Optimization: Map for O(1) lookup during render
+  const shapeNotesMap = useMemo(() => {
+    const map = new Map<string, FretboardNote>();
+    displayShapeNotes.forEach(n => {
+        map.set(`${n.stringIndex}-${n.fret}`, n);
+    });
+    return map;
+  }, [displayShapeNotes]);
+
   const effectiveActiveNote = useMemo(() => {
     if (!activeNotePosition) return null;
     return {
@@ -91,11 +101,25 @@ const FretboardGrid = forwardRef<FretboardGridRef, Props>(({ shapeNotes, showAll
       .map(n => n.fret)
       .filter(f => f > 0);
 
-    if (frets.length === 0) {
-      return { minFret: 1, maxFret: 1, anchorFret: 1, hasShapeFrets: false };
+    let min = 1;
+    let max = 1;
+    let hasFrets = false;
+
+    if (frets.length > 0) {
+      min = Math.min(...frets);
+      max = Math.max(...frets);
+      hasFrets = true;
     }
-    const min = Math.min(...frets);
-    const max = Math.max(...frets);
+
+    if (overrideRange) {
+        if (!hasFrets) {
+            min = overrideRange.min;
+            max = overrideRange.max;
+        } else {
+            min = Math.min(min, overrideRange.min);
+            max = Math.max(max, overrideRange.max);
+        }
+    }
 
     const rootFrets = displayShapeNotes
       .filter(n => n.interval === 0 && n.fret > 0)
@@ -107,9 +131,9 @@ const FretboardGrid = forwardRef<FretboardGridRef, Props>(({ shapeNotes, showAll
       minFret: min, 
       maxFret: max,
       anchorFret: anchor,
-      hasShapeFrets: true,
+      hasShapeFrets: hasFrets || !!overrideRange,
     };
-  }, [displayShapeNotes]);
+  }, [displayShapeNotes, overrideRange]);
 
   // Compute Viewport Logic
   const viewport = useMemo((): ViewportMetrics => {
@@ -276,11 +300,11 @@ const FretboardGrid = forwardRef<FretboardGridRef, Props>(({ shapeNotes, showAll
     
     if (__DEV__) {
         renderCount.current++;
-        console.log(`[DEBUG_LOOP] onLayout #${renderCount.current} W:${width} H:${height}`);
+        // console.log(`[DEBUG_LOOP] onLayout #${renderCount.current} W:${width} H:${height}`);
         
         // Log changes
         if (lastMetrics.current.width !== width || lastMetrics.current.height !== height) {
-             console.log(`[DEBUG_LOOP] DIMENSION CHANGED! Prev: ${lastMetrics.current.width}x${lastMetrics.current.height} -> New: ${width}x${height}`);
+            // console.log(`[DEBUG_LOOP] DIMENSION CHANGED! Prev: ${lastMetrics.current.width}x${lastMetrics.current.height} -> New: ${width}x${height}`);
         }
         lastMetrics.current = { width, height };
     }
@@ -289,10 +313,10 @@ const FretboardGrid = forwardRef<FretboardGridRef, Props>(({ shapeNotes, showAll
     const roundedWidth = Math.floor(width);
     const roundedHeight = Math.floor(height);
 
-    // Only update if dimensions changed significantly (more than 1px)
+    // Only update if dimensions changed significantly (more than 2px to handle border loops)
     // AND check against the current state to avoid redundant updates
     setGridSize(prev => {
-        if (Math.abs(roundedWidth - prev.width) > 1 || Math.abs(roundedHeight - prev.height) > 1) {
+        if (Math.abs(roundedWidth - prev.width) > 2 || Math.abs(roundedHeight - prev.height) > 2) {
             if (__DEV__) console.log(`[DEBUG_LOOP] Updating State: ${prev.width}x${prev.height} -> ${roundedWidth}x${roundedHeight}`);
             return { width: roundedWidth, height: roundedHeight };
         }
@@ -307,72 +331,40 @@ const FretboardGrid = forwardRef<FretboardGridRef, Props>(({ shapeNotes, showAll
     [viewport.visibleFrets, viewport.visibleStartFret],
   );
 
-  const getNoteAt = (stringIndex: number, fret: number) => getFretMidi(stringIndex, fret) % 12;
-
-  const getNoteName = (noteIndex: number, shapeNote?: FretboardNote) => {
-    if (shapeNote && spelledScaleNames && spelledScaleNames.length === 7) {
-        return spelledScaleNames[shapeNote.interval];
-    }
-    return getChromaticName(noteIndex, noteNamePreference);
-  };
-
-  const renderCellContent = (strIndex: number, fret: number) => {
-    const noteIndex = getNoteAt(strIndex, fret);
-    const shapeNote = displayShapeNotes.find(n => n.stringIndex === strIndex && n.fret === fret);
-    const isShape = !!shapeNote;
-    const isRoot = isShape && shapeNote?.interval === 0;
-    const isVisible = isShape || showAllNotes;
-    const isFret0Shape = fret === 0 && isShape;
-    const isActive = effectiveActiveNote && effectiveActiveNote.stringIndex === strIndex && effectiveActiveNote.fret === fret;
-
-    const STRING_THICKNESS = [2.8, 2.4, 2.2, 2.0, 1.8, 1.6];
-    const thickness = STRING_THICKNESS[strIndex] || 1.6;
-    
-    return (
-      <>
-        {fret > 0 && <View style={styles.fretBar} />}
-        {fret === 0 && <View style={[styles.fretBar, styles.nut]} />}
-        <View style={[styles.stringLine, { 
-            height: thickness, marginTop: -thickness / 2, 
-            backgroundColor: theme.textSecondary, opacity: 0.85 
-        }]} />
-        {isVisible && (
-            <View style={[
-                styles.noteBubble, 
-                isShape && styles.shapeNote,
-                !isShape && styles.ghostNote,
-                isRoot && styles.rootNote,
-                isFret0Shape && styles.fret0Highlight,
-            ]}>
-                <Text style={[styles.noteText, isShape && styles.shapeNoteText, isRoot && styles.rootNoteText]}>
-                    {getNoteName(noteIndex, shapeNote)}
-                </Text>
-                {isActive && (
-                  <View style={[
-                    styles.activeNoteRing,
-                    theme.background === '#F4F4F6' && styles.activeNoteRingLight // Check for light mode background color from theme.ts
-                  ]} />
-                )}
-            </View>
-        )}
-      </>
-    );
-  };
-
   return (
     <View style={styles.container} onLayout={onLayout}>
       <View style={styles.fixedColumn}>
         <View style={styles.fixedHeaderCell}><Text style={styles.headerText}>0</Text></View>
         {strings.map((strIndex) => {
-           const openNoteIndex = getNoteAt(strIndex, 0);
-           const shapeNote = shapeNotes.find(n => n.stringIndex === strIndex && n.fret === 0);
+           // We pass isActive for fret 0
+           const isActive = effectiveActiveNote?.stringIndex === strIndex && effectiveActiveNote?.fret === 0;
+           // Find shape note for fret 0
+           const shapeNote = shapeNotesMap.get(`${strIndex}-0`);
+           
+           // Restore logic for string name (show interval if part of shape)
+           const openNoteIndex = getFretMidi(strIndex, 0) % 12;
+           let stringLabel = getChromaticName(openNoteIndex, noteNamePreference);
+           if (shapeNote && spelledScaleNames && spelledScaleNames.length === 7) {
+               stringLabel = spelledScaleNames[shapeNote.interval];
+           }
+
            return (
               <View key={`fixed-${strIndex}`} style={styles.fixedRow}>
                     <View style={styles.stringNameContainer}>
-                        <Text style={styles.stringNameText}>{getNoteName(openNoteIndex, shapeNote)}</Text>
+                        <Text style={styles.stringNameText}>{stringLabel}</Text>
                     </View>
                     <View style={styles.fret0Container}>
-                        {renderCellContent(strIndex, 0)}
+                        <GridCell 
+                            strIndex={strIndex}
+                            fret={0}
+                            shapeNote={shapeNote}
+                            showAllNotes={showAllNotes}
+                            isActive={isActive}
+                            noteNamePreference={noteNamePreference}
+                            spelledScaleNames={spelledScaleNames}
+                            theme={theme}
+                            styles={styles}
+                        />
                     </View>
               </View>
            );
@@ -389,11 +381,26 @@ const FretboardGrid = forwardRef<FretboardGridRef, Props>(({ shapeNotes, showAll
           </View>
           {strings.map(strIndex => (
               <View key={`row-${strIndex}`} style={styles.gridRow}>
-                  {fretsScrollable.map(fret => (
-                      <View key={`cell-${strIndex}-${fret}`} style={styles.gridCell}>
-                          {renderCellContent(strIndex, fret)}
-                      </View>
-                  ))}
+                  {fretsScrollable.map(fret => {
+                      const isActive = effectiveActiveNote?.stringIndex === strIndex && effectiveActiveNote?.fret === fret;
+                      const shapeNote = displayShapeNotes.find(n => n.stringIndex === strIndex && n.fret === fret);
+                      
+                      return (
+                        <View key={`cell-${strIndex}-${fret}`} style={styles.gridCell}>
+                            <GridCell 
+                                strIndex={strIndex}
+                                fret={fret}
+                                shapeNote={shapeNote}
+                                showAllNotes={showAllNotes}
+                                isActive={isActive}
+                                noteNamePreference={noteNamePreference}
+                                spelledScaleNames={spelledScaleNames}
+                                theme={theme}
+                                styles={styles}
+                            />
+                        </View>
+                      );
+                  })}
               </View>
           ))}
       </View>
@@ -420,6 +427,77 @@ const FretboardGrid = forwardRef<FretboardGridRef, Props>(({ shapeNotes, showAll
       )}
     </View>
   );
+});
+
+// Optimized Cell Component
+const GridCell = React.memo(({ 
+    strIndex, 
+    fret, 
+    shapeNote, 
+    showAllNotes, 
+    isActive, 
+    noteNamePreference, 
+    spelledScaleNames, 
+    theme, 
+    styles 
+}: {
+    strIndex: number, 
+    fret: number, 
+    shapeNote?: FretboardNote, 
+    showAllNotes: boolean, 
+    isActive: boolean, 
+    noteNamePreference: AccidentalPreference, 
+    spelledScaleNames?: string[], 
+    theme: ThemeColors, 
+    styles: any 
+}) => {
+    const noteIndex = getFretMidi(strIndex, fret) % 12;
+    const isShape = !!shapeNote;
+    const isBlueNote = isShape && shapeNote?.interval === 99;
+    const isRoot = isShape && shapeNote?.interval === 0;
+    const isVisible = isShape || showAllNotes;
+    const isFret0Shape = fret === 0 && isShape;
+
+    const getNoteName = () => {
+        if (shapeNote && spelledScaleNames && spelledScaleNames.length === 7) {
+            return spelledScaleNames[shapeNote.interval];
+        }
+        return getChromaticName(noteIndex, noteNamePreference);
+    };
+
+    const STRING_THICKNESS = [2.8, 2.4, 2.2, 2.0, 1.8, 1.6];
+    const thickness = STRING_THICKNESS[strIndex] || 1.6;
+    
+    return (
+      <>
+        {fret > 0 && <View style={styles.fretBar} />}
+        {fret === 0 && <View style={[styles.fretBar, styles.nut]} />}
+        <View style={[styles.stringLine, { 
+            height: thickness, marginTop: -thickness / 2, 
+            backgroundColor: theme.textSecondary, opacity: 0.85 
+        }]} />
+        {isVisible && (
+            <View style={[
+                styles.noteBubble, 
+                isShape && styles.shapeNote,
+                isBlueNote && styles.blueNote,
+                !isShape && styles.ghostNote,
+                isRoot && styles.rootNote,
+                isFret0Shape && styles.fret0Highlight,
+            ]}>
+                <Text style={[styles.noteText, isShape && styles.shapeNoteText, isRoot && styles.rootNoteText]}>
+                    {getNoteName()}
+                </Text>
+                {isActive && (
+                  <View style={[
+                    styles.activeNoteRing,
+                    theme.background === '#F4F4F6' && styles.activeNoteRingLight
+                  ]} />
+                )}
+            </View>
+        )}
+      </>
+    );
 });
 
 const createStyles = (theme: ThemeColors, cellWidth: number, fret0Width: number, fixedColWidth: number, dotSize: number, cellHeight: number, forceFit?: boolean) => StyleSheet.create({
@@ -540,6 +618,10 @@ const createStyles = (theme: ThemeColors, cellWidth: number, fret0Width: number,
     backgroundColor: theme.primary,
     borderColor: theme.primary,
   },
+  blueNote: {
+    backgroundColor: '#9C27B0', // Purple 500 - Recomendação: Vibrante e Legível
+    borderColor: '#7B1FA2', // Purple 700
+  },
   rootNote: {
     backgroundColor: theme.rootNote,
     borderColor: theme.rootNote,
@@ -551,17 +633,22 @@ const createStyles = (theme: ThemeColors, cellWidth: number, fret0Width: number,
   },
   activeNoteRing: {
     position: 'absolute',
-    top: -4,
-    left: -4,
-    right: -4,
-    bottom: -4,
+    top: -5,
+    left: -5,
+    right: -5,
+    bottom: -5,
     borderWidth: 3,
     borderRadius: 999,
-    borderColor: '#FFFFFF', // Default white for dark mode
+    borderColor: '#FFD700', // Gold/Yellow for better visibility
     zIndex: 20,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.8,
+    shadowRadius: 4,
+    elevation: 10,
   },
   activeNoteRingLight: {
-    borderColor: '#000000', // Black for light mode
+    borderColor: '#FF4500', // Orange-Red for light mode
   },
   fret0Highlight: {
      // Special style for open string notes if needed

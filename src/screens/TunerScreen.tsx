@@ -1,498 +1,430 @@
-
-import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Platform, Dimensions, SafeAreaView, StatusBar, PermissionsAndroid, Linking } from 'react-native';
-import { WebView } from 'react-native-webview';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { View, Text, StyleSheet, TouchableOpacity, Platform, Dimensions, SafeAreaView, StatusBar, PermissionsAndroid, Linking, Animated, Easing, Switch } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { useTheme } from '../lib/themeContext';
 import { Microphone } from '../lib/microphone';
-import { detectPitchRobust, getPitchFromFrequency, PitchResult } from '../lib/tuner';
+import { detectPitchRobust, getPitchFromFrequencyA4, PitchResult } from '../lib/tuner';
 
 const { width } = Dimensions.get('window');
-const isExpoGo = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
 
 const NOTES = ["Do", "Do#", "Re", "Re#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"];
-const A4 = 440;
 
-const TUNER_HTML = `
-<!DOCTYPE html>
-<html>
-<head>
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-</head>
-<body>
-<script>
-const NOTES = ["Do", "Do#", "Re", "Re#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"];
-const A4 = 440;
+// Configuration Constants
+const IN_TUNE_CENTS = 5;
+const GAUGE_MIN = -50;
+const GAUGE_MAX = 50;
+const ANIMATION_DURATION = 150; // ms
 
-function getPitchFromFrequency(frequency) {
-  if (frequency <= 0) return null;
-  const midiNumFloat = 69 + 12 * Math.log2(frequency / A4);
-  const midiNum = Math.round(midiNumFloat);
-  const noteIndex = midiNum % 12;
-  const noteName = NOTES[noteIndex];
-  const octave = Math.floor(midiNum / 12) - 1;
-  const targetFrequency = A4 * Math.pow(2, (midiNum - 69) / 12);
-  const cents = 1200 * Math.log2(frequency / targetFrequency);
-  return { noteName, octave, frequency, cents: Math.round(cents), deviation: frequency - targetFrequency };
-}
-
-function calculateRMS(buffer) {
-    let sum = 0;
-    for (let i = 0; i < buffer.length; i++) {
-        sum += buffer[i] * buffer[i];
-    }
-    return Math.sqrt(sum / buffer.length);
-}
-
-function detectPitchRobust(buffer, sampleRate) {
-    const SIZE = buffer.length;
-    const MAX_SAMPLES = Math.floor(SIZE / 2);
-    const MIN_FREQUENCY = 60;
-    const MAX_FREQUENCY = 1200;
-    const rms = calculateRMS(buffer);
-    if (rms < 0.02) return { pitch: null, rms };
-
-    const correlations = new Float32Array(MAX_SAMPLES);
-    const minLag = Math.floor(sampleRate / MAX_FREQUENCY);
-    const maxLag = Math.min(Math.floor(sampleRate / MIN_FREQUENCY), MAX_SAMPLES - 1);
-    
-    for (let lag = 0; lag < MAX_SAMPLES; lag++) {
-        let sum = 0;
-        for (let i = 0; i < MAX_SAMPLES; i++) {
-            sum += buffer[i] * buffer[i + lag];
-        }
-        correlations[lag] = sum;
-    }
-
-    let d = 0;
-    while (correlations[d] > correlations[d+1]) d++;
-    const start = Math.max(d, minLag);
-    let maxVal = -1;
-    let maxPos = -1;
-    
-    for (let i = start; i <= maxLag; i++) {
-        if (correlations[i] > correlations[i-1] && correlations[i] > correlations[i+1]) {
-            if (correlations[i] > maxVal) {
-                maxVal = correlations[i];
-                maxPos = i;
-            }
-        }
-    }
-    
-    if (maxPos !== -1) {
-        const y1 = correlations[maxPos - 1];
-        const y2 = correlations[maxPos];
-        const y3 = correlations[maxPos + 1];
-        const offset = (y1 - y3) / (2 * (y1 - 2 * y2 + y3));
-        const truePeriod = maxPos + offset;
-        const freq = sampleRate / truePeriod;
-        if (freq >= MIN_FREQUENCY && freq <= MAX_FREQUENCY) {
-            return { pitch: getPitchFromFrequency(freq), rms };
-        }
-    }
-    return { pitch: null, rms };
-}
-
-let audioCtx;
-let scriptNode;
-let stream;
-let isRunning = false;
-
-window.startTuner = async function() {
-    if (isRunning) return;
-    try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        const source = audioCtx.createMediaStreamSource(stream);
-        scriptNode = audioCtx.createScriptProcessor(4096, 1, 1);
-        scriptNode.onaudioprocess = function(e) {
-            if (!isRunning) return;
-            const buffer = e.inputBuffer.getChannelData(0);
-            const result = detectPitchRobust(buffer, audioCtx.sampleRate);
-            window.ReactNativeWebView.postMessage(JSON.stringify(result));
-        };
-        source.connect(scriptNode);
-        scriptNode.connect(audioCtx.destination);
-        isRunning = true;
-    } catch (e) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({ error: e.message }));
-    }
-};
-
-window.stopTuner = function() {
-    isRunning = false;
-    if (scriptNode) scriptNode.disconnect();
-    if (audioCtx) audioCtx.close();
-    if (stream) stream.getTracks().forEach(track => track.stop());
-};
-</script>
-</body>
-</html>
-`;
-
-interface Props {
-  onBack: () => void;
-}
-
-export default function TunerScreen({ onBack }: Props) {
-  const { theme, mode } = useTheme();
+export default function TunerScreen({ onBack }: { onBack: () => void }) {
+  const { theme, mode, toggleMode } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   
-  const webViewRef = useRef<WebView>(null);
   const [listening, setListening] = useState(false);
   const [pitch, setPitch] = useState<PitchResult | null>(null);
-  const [inputLevel, setInputLevel] = useState(0); // 0.0 to 1.0 (RMS)
-  const [permissionStatus, setPermissionStatus] = useState<'granted' | 'denied' | 'unknown'>('unknown');
+  const [inputLevel, setInputLevel] = useState(0); // 0.0 to 1.0
   const [permissionError, setPermissionError] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  
+  // Settings State
+  const [micGain, setMicGain] = useState(1.5);
+  const [noiseThreshold, setNoiseThreshold] = useState(0.02);
+  const [a4Ref, setA4Ref] = useState(440);
+  const [smoothing, setSmoothing] = useState(3); // Higher = smoother
+  const [demoMode, setDemoMode] = useState(false);
 
+  // Animation Values
+  const needleAnim = useRef(new Animated.Value(0)).current;
+  const opacityAnim = useRef(new Animated.Value(1)).current;
+
+  // Smoothing Refs
   const centsHistory = useRef<number[]>([]);
-  const stablePitchRef = useRef<PitchResult | null>(null);
-  const candidateRef = useRef<{ pitch: PitchResult; frames: number } | null>(null);
-  const MAX_HISTORY = 5;
-  const STABLE_FRAMES = 3;
+  const lastValidCents = useRef<number>(0);
 
-  const isExpoGo = useMemo(() => {
-    const ownership = (Constants as any).appOwnership;
-    const execEnv = (Constants as any).executionEnvironment;
-    return ownership === 'expo' || execEnv === ExecutionEnvironment.StoreClient;
+  // Derived Values
+  const isNoisy = inputLevel < noiseThreshold && listening && !demoMode;
+  const isSilent = inputLevel < 0.005 && listening && !demoMode;
+
+  // --- Animation Logic ---
+  useEffect(() => {
+    let targetCents = 0;
+    
+    if (demoMode) {
+      // Demo animation
+      const interval = setInterval(() => {
+        const randomCents = Math.sin(Date.now() / 500) * 40 + (Math.random() * 10 - 5);
+        Animated.timing(needleAnim, {
+          toValue: randomCents,
+          duration: 300,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: true,
+        }).start();
+        setPitch({
+            noteName: "La",
+            octave: 4,
+            frequency: 440 * Math.pow(2, randomCents / 1200),
+            cents: Math.round(randomCents),
+            deviation: 0
+        });
+      }, 300);
+      return () => clearInterval(interval);
+    }
+
+    if (pitch) {
+      // Clamp target
+      targetCents = Math.max(GAUGE_MIN, Math.min(GAUGE_MAX, pitch.cents));
+      lastValidCents.current = targetCents;
+    } else {
+        // Return to 0 or stay at last valid? 
+        // If silent/noisy, maybe drift to 0 or stay. Let's drift to 0.
+        targetCents = isSilent ? 0 : lastValidCents.current;
+    }
+
+    Animated.timing(needleAnim, {
+      toValue: targetCents,
+      duration: ANIMATION_DURATION,
+      easing: Easing.out(Easing.quad),
+      useNativeDriver: true,
+    }).start();
+
+  }, [pitch, isSilent, isNoisy, demoMode]);
+
+  // Unmount Check
+  const isMounted = useRef(true);
+  useEffect(() => {
+    isMounted.current = true;
+    return () => { 
+        isMounted.current = false;
+        try { Microphone.stop(); } catch (e) { console.warn(e); }
+    };
   }, []);
 
-  // Permission Check (Android)
-  const checkAndRequestPermission = async () => {
-    if (Platform.OS === 'android') {
-        try {
-            const check = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
-            if (check) {
-                setPermissionStatus('granted');
-                return true;
-            }
+  // --- Audio Processing ---
+  const handleBuffer = useCallback((buffer: Float32Array) => {
+    if (!isMounted.current) return;
 
-            const granted = await PermissionsAndroid.request(
-                PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-                {
-                    title: "Permissão de Microfone",
-                    message: "O afinador precisa ouvir o som do instrumento para funcionar.",
-                    buttonNeutral: "Perguntar depois",
-                    buttonNegative: "Cancelar",
-                    buttonPositive: "Permitir"
-                }
-            );
+    // 1. Gain
+    const scaled = new Float32Array(buffer.length);
+    for (let i = 0; i < buffer.length; i++) scaled[i] = buffer[i] * micGain;
+    
+    // 2. Detect
+    const result = detectPitchRobust(scaled, 44100);
+    const rms = result.rms;
+    setInputLevel(rms); // Visual feedback only
 
-            if (granted === PermissionsAndroid.RESULTS.GRANTED) {
-                setPermissionStatus('granted');
-                return true;
-            } else {
-                setPermissionStatus('denied');
-                return false;
-            }
-        } catch (err) {
-            console.warn(err);
-            return false;
+    if (rms < noiseThreshold) {
+      // Too quiet/noisy
+      // Don't clear pitch immediately to avoid flickering, but stop updating if too long
+      return; 
+    }
+
+    if (result.pitch) {
+        const p = getPitchFromFrequencyA4(result.pitch.frequency, a4Ref);
+        if (p) {
+            // Smoothing Logic
+            centsHistory.current.push(p.cents);
+            if (centsHistory.current.length > smoothing) centsHistory.current.shift();
+            
+            const avgCents = centsHistory.current.reduce((a, b) => a + b, 0) / centsHistory.current.length;
+            
+            setPitch({ ...p, cents: Math.round(avgCents) });
         }
     }
-    // Web/iOS handled differently or implicitly
-    return true; 
-  };
+  }, [micGain, noiseThreshold, a4Ref, smoothing]);
 
-  const openSettings = () => {
-      Linking.openSettings();
-  };
-
-  const processAudioData = (detectedPitch: PitchResult | null, rms: number) => {
-    const visualLevel = Math.min(1, rms * 5);
-    setInputLevel(visualLevel);
-
-    const sameNote = (a: PitchResult | null, b: PitchResult | null) =>
-      !!a && !!b && a.noteName === b.noteName && a.octave === b.octave;
-
-    if (!detectedPitch) {
-      centsHistory.current = [];
-      candidateRef.current = null;
-      return;
-    }
-
-    const stable = stablePitchRef.current;
-
-    if (sameNote(stable, detectedPitch)) {
-      centsHistory.current.push(detectedPitch.cents);
-      if (centsHistory.current.length > MAX_HISTORY) {
-        centsHistory.current.shift();
-      }
-      const avgCents = centsHistory.current.reduce((a, b) => a + b, 0) / centsHistory.current.length;
-      setPitch({ ...detectedPitch, cents: Math.round(avgCents) });
-      return;
-    }
-
-    const prevCandidate = candidateRef.current;
-    if (prevCandidate && sameNote(prevCandidate.pitch, detectedPitch)) {
-      candidateRef.current = { pitch: detectedPitch, frames: prevCandidate.frames + 1 };
-    } else {
-      candidateRef.current = { pitch: detectedPitch, frames: 1 };
-    }
-
-    if (candidateRef.current.frames >= STABLE_FRAMES) {
-      centsHistory.current = [detectedPitch.cents];
-      setPitch({ ...detectedPitch, cents: Math.round(detectedPitch.cents) });
-      candidateRef.current = null;
-    }
-  };
-
-  const handleBuffer = (buffer: Float32Array) => {
-    const sampleRate = 44100; 
-    const { pitch: detectedPitch, rms } = detectPitchRobust(buffer, sampleRate);
-    processAudioData(detectedPitch, rms);
-  };
-
-  const handleWebViewMessage = (event: any) => {
-    try {
-        const data = JSON.parse(event.nativeEvent.data);
-        if (data.error) {
-            console.error("WebView Tuner Error:", data.error);
-            return;
-        }
-        processAudioData(data.pitch, data.rms);
-    } catch (e) {
-        console.error("Error parsing WebView message", e);
-    }
-  };
-
+  // --- Controls ---
   const toggleTuner = async () => {
     if (listening) {
-      if (Platform.OS === 'web') {
-        Microphone.stop();
-      } else {
-        webViewRef.current?.injectJavaScript('window.stopTuner(); true;');
-      }
+      try { Microphone.stop(); } catch (e) {}
       setListening(false);
       setPitch(null);
       setInputLevel(0);
       centsHistory.current = [];
     } else {
       setPermissionError(null);
-      
-      const hasPermission = await checkAndRequestPermission();
-      if (!hasPermission) {
-          setPermissionError("Permissão de microfone negada.");
-          return;
-      }
-
-      try {
-        if (Platform.OS === 'web') {
-            await Microphone.start(handleBuffer);
-            setListening(true);
-        } else {
-            // For mobile, start via WebView
-            webViewRef.current?.injectJavaScript('window.startTuner(); true;');
-            setListening(true);
+      if (Platform.OS === 'android') {
+        const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
+        if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+             setPermissionError("Permissão negada. Habilite nas configurações.");
+             return;
         }
+      }
+      
+      try {
+        await Microphone.start(handleBuffer);
+        setListening(true);
       } catch (err: any) {
-        setPermissionError("Erro ao iniciar microfone: " + err.message);
-        console.error(err);
+        if (err.message?.includes("init") || err.message === "NATIVE_MODULE_MISSING") {
+             setPermissionError("Erro: Microfone nativo não disponível no Expo Go. Use o modo DEMO para testar o layout.");
+        } else {
+             setPermissionError("Erro ao iniciar: " + err.message);
+        }
       }
     }
   };
 
-  // Cleanup on unmount
-  useEffect(() => {
-    return () => {
-      if (Platform.OS === 'web') {
-          Microphone.stop();
-      }
-    };
-  }, []);
 
-  useEffect(() => {
-    stablePitchRef.current = pitch;
-  }, [pitch]);
 
-  // Visual Meter Calculation
-  // Cents range: -50 to +50
-  // Map -50 to -Width/2, +50 to +Width/2
-  const meterWidth = 300;
-  const needlePosition = useMemo(() => {
-    if (!pitch) return 0;
-    const clampedCents = Math.max(-50, Math.min(50, pitch.cents));
-    // -50 -> -150px
-    // 0 -> 0px
-    // +50 -> +150px
-    return (clampedCents / 50) * (meterWidth / 2);
-  }, [pitch]);
+  // --- Render Helpers ---
+  const interpolatedRotate = needleAnim.interpolate({
+    inputRange: [-50, 50],
+    outputRange: ['-60deg', '60deg'],
+    extrapolate: 'clamp',
+  });
 
-  // Color based on tuning
-  const tuningColor = useMemo(() => {
+  const interpolatedTranslateX = needleAnim.interpolate({
+    inputRange: [-50, 50],
+    outputRange: [-150, 150], // Ruler width / 2
+    extrapolate: 'clamp',
+  });
+
+  const statusColor = useMemo(() => {
+    if (isNoisy || isSilent) return theme.textSecondary;
     if (!pitch) return theme.textSecondary;
-    const absCents = Math.abs(pitch.cents);
-    if (absCents < 5) return theme.success; // In tune
-    if (absCents < 15) return theme.warning; // Close
-    return theme.error; // Out
-  }, [pitch, theme]);
+    const abs = Math.abs(pitch.cents);
+    if (abs <= IN_TUNE_CENTS) return '#4CAF50'; // Green
+    return '#E53935'; // Red
+  }, [pitch, isNoisy, isSilent, theme]);
 
-  const inputLevelLabel = useMemo(() => {
-    if (inputLevel < 0.05) return 'Sinal fraco';
-    if (inputLevel < 0.8) return 'OK';
-    return 'Muito alto (clipping)';
-  }, [inputLevel]);
+  const statusText = useMemo(() => {
+    if (isSilent) return "SILÊNCIO";
+    if (isNoisy) return "SINAL FRACO";
+    if (!pitch) return "OUVINDO...";
+    const abs = Math.abs(pitch.cents);
+    if (abs <= IN_TUNE_CENTS) return "AFINADO";
+    return pitch.cents < 0 ? "BAIXO (AUMENTAR)" : "ALTO (DIMINUIR)";
+  }, [pitch, isNoisy, isSilent]);
 
-  const inputLevelColor = useMemo(() => {
-    if (inputLevel < 0.05) return theme.warning;
-    if (inputLevel < 0.8) return theme.success;
-    return theme.error;
-  }, [inputLevel, theme]);
+  // --- Sub-components ---
+  
+  // 1. Semicircle Gauge
+  const renderGauge = () => {
+    const ticks = [];
+    for (let i = -50; i <= 50; i += 10) {
+      const angle = (i / 50) * 60;
+      const isCenter = i === 0;
+      ticks.push(
+        <View key={i} style={[styles.gaugeTick, { 
+            height: isCenter ? 20 : 12,
+            backgroundColor: isCenter ? '#FFF' : theme.textSecondary,
+            transform: [{ rotate: `${angle}deg` }, { translateY: -140 }] 
+        }]}>
+            {Math.abs(i) % 20 === 0 && <Text style={[styles.tickLabel, { transform: [{ rotate: `${-angle}deg` }] }]}>{i}</Text>}
+        </View>
+      );
+    }
+
+    return (
+      <View style={styles.gaugeContainer}>
+        {/* Arc Background - approximated with border */}
+        <View style={styles.arcMask}>
+            <View style={[styles.arcLine, { borderColor: theme.border }]} />
+        </View>
+        
+        {/* Green Zone */}
+        <View style={styles.zoneSector} /> 
+
+        {/* Ticks */}
+        <View style={styles.ticksContainer}>
+            {ticks}
+        </View>
+
+        {/* Needle */}
+        <Animated.View style={[styles.needleContainer, { transform: [{ rotate: interpolatedRotate }] }]}>
+            <View style={[styles.needle, { backgroundColor: statusColor }]} />
+        </Animated.View>
+        
+        <View style={[styles.pivot, { backgroundColor: theme.background }]} />
+      </View>
+    );
+  };
+
+  // 2. Linear Ruler
+  const renderRuler = () => {
+    return (
+      <View style={styles.rulerContainer}>
+        <View style={[styles.rulerLine, { backgroundColor: theme.border }]} />
+        <View style={styles.rulerCenterMarker} />
+        {/* Animated Marker */}
+        <Animated.View style={[styles.rulerMarkerObj, { transform: [{ translateX: interpolatedTranslateX }] }]}>
+            <View style={[styles.rulerKnob, { backgroundColor: statusColor }]} />
+        </Animated.View>
+        <View style={styles.rulerLabels}>
+             <Text style={styles.rulerText}>-50</Text>
+             <Text style={styles.rulerText}>0</Text>
+             <Text style={styles.rulerText}>+50</Text>
+        </View>
+      </View>
+    );
+  };
+
+  if (settingsOpen) {
+    return <SettingsView 
+        theme={theme} 
+        onClose={() => setSettingsOpen(false)}
+        config={{ micGain, noiseThreshold, a4Ref, smoothing, demoMode }}
+        setConfig={{ setMicGain, setNoiseThreshold, setA4Ref, setSmoothing, setDemoMode }}
+        toggleMode={toggleMode}
+        currentMode={mode}
+    />;
+  }
 
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar 
-          barStyle={mode === 'dark' ? "light-content" : "dark-content"} 
-          backgroundColor={theme.background} 
-      />
+      <StatusBar barStyle="light-content" backgroundColor={theme.background} />
       
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={onBack} style={styles.backBtn}>
-          <Ionicons name="arrow-back" size={28} color={theme.text} />
-          <Text style={styles.backText}>Voltar</Text>
+        <TouchableOpacity onPress={onBack} style={styles.iconBtn}>
+          <Ionicons name="arrow-back" size={24} color={theme.text} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Afinador</Text>
-        <View style={{ width: 80 }} />{/* Spacer */}
+        
+        <Text style={styles.headerTitle}>A4 = {a4Ref}Hz</Text>
+
+        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <TouchableOpacity onPress={toggleMode} style={[styles.iconBtn, { marginRight: 8 }]}>
+                <Ionicons name={mode === 'dark' ? "moon" : "sunny"} size={24} color={theme.text} />
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setSettingsOpen(true)} style={styles.iconBtn}>
+                <Ionicons name="settings-outline" size={24} color={theme.text} />
+            </TouchableOpacity>
+        </View>
       </View>
 
-      <View style={styles.content}>
-        
-        {Platform.OS !== 'web' && (
-            <View style={{ height: 0, width: 0, opacity: 0, position: 'absolute' }}>
-                <WebView
-                    ref={webViewRef}
-                    originWhitelist={['*']}
-                    source={{ html: TUNER_HTML }}
-                    onMessage={handleWebViewMessage}
-                    javaScriptEnabled={true}
-                    mediaPlaybackRequiresUserAction={false}
-                    allowsInlineMediaPlayback={true}
-                />
-            </View>
-        )}
+      <View style={styles.mainContent}>
+        {/* Gauge Area */}
+        <View style={styles.gaugeArea}>
+            {renderGauge()}
+        </View>
+
+        {/* Ruler Area */}
+        {renderRuler()}
 
         {/* Note Display */}
         <View style={styles.noteContainer}>
-           <Text style={[styles.noteText, { color: tuningColor }]}>
-             {pitch ? pitch.noteName : '--'}
-           </Text>
-           <Text style={styles.octaveText}>
-             {pitch ? pitch.octave : ''}
-           </Text>
+            <Text style={[styles.bigNote, { color: statusColor }]}>
+                {pitch ? pitch.noteName : '--'}
+                <Text style={styles.octave}>{pitch ? pitch.octave : ''}</Text>
+            </Text>
+            <View style={styles.statsRow}>
+                <Text style={styles.statText}>
+                    {pitch ? `${pitch.frequency.toFixed(1)} Hz` : '-- Hz'}
+                </Text>
+                <Text style={styles.statSeparator}>•</Text>
+                <Text style={[styles.statText, { color: statusColor }]}>
+                    {pitch ? (pitch.cents > 0 ? `+${pitch.cents}` : pitch.cents) : '--'} cents
+                </Text>
+            </View>
+            <Text style={[styles.statusLabel, { color: statusColor }]}>
+                {statusText}
+            </Text>
         </View>
 
-        {/* Frequency & Cents */}
-        <View style={styles.statsRow}>
-           <Text style={styles.statText}>
-             {pitch ? `${pitch.frequency.toFixed(1)} Hz` : '0.0 Hz'}
-           </Text>
-           <Text style={[styles.statText, { color: tuningColor }]}>
-             {pitch ? `${pitch.cents > 0 ? '+' : ''}${pitch.cents} cents` : '0 cents'}
-           </Text>
-        </View>
-
-        {/* Meter UI */}
-        <View style={styles.meterContainer}>
-           <View style={[styles.meterScale, { width: meterWidth, borderColor: theme.border }]}>
-              {/* Center Marker */}
-              <View style={[styles.centerMarker, { backgroundColor: theme.text }]} />
-              
-              {/* Needle */}
-              {pitch && (
-                <View 
-                  style={[
-                    styles.needle, 
-                    { 
-                      transform: [{ translateX: needlePosition }],
-                      backgroundColor: tuningColor 
-                    }
-                  ]} 
-                />
-              )}
-           </View>
-           <View style={styles.meterLabels}>
-              <Text style={styles.meterLabel}>b</Text>
-              <Text style={styles.meterLabel}>#</Text>
-           </View>
-        </View>
-
-        {/* Start/Stop Button */}
-        <TouchableOpacity 
-          style={[
-            styles.actionButton, 
-            { backgroundColor: listening ? theme.buttonStopBg : theme.buttonBg }
-          ]}
-          onPress={toggleTuner}
-        >
-          <Ionicons name={listening ? "mic-off" : "mic"} size={24} color="#FFF" />
-          <Text style={styles.actionButtonText}>
-            {listening ? "Parar" : "Iniciar"}
-          </Text>
-        </TouchableOpacity>
-
+        {/* Error Message */}
         {permissionError && (
-          <View style={styles.errorContainer}>
-             <Text style={styles.errorText}>{permissionError}</Text>
-             <TouchableOpacity onPress={openSettings} style={styles.settingsBtn}>
-                <Text style={styles.settingsBtnText}>Abrir Configurações</Text>
-             </TouchableOpacity>
-          </View>
+            <View style={styles.errorBox}>
+                <Ionicons name="warning" size={20} color="#FFA000" />
+                <Text style={styles.errorText}>{permissionError}</Text>
+            </View>
         )}
 
-        {/* DEBUG PANEL (Requested) */}
-        <View style={styles.debugPanel}>
-            <Text style={[styles.debugTitle, { color: theme.textSecondary }]}>DIAGNÓSTICO</Text>
-            
-            <View style={styles.debugRow}>
-                <Text style={[styles.debugLabel, { color: theme.text }]}>Permissão:</Text>
-                <Text style={[
-                    styles.debugValue, 
-                    { color: permissionStatus === 'granted' ? theme.success : theme.error }
-                ]}>
-                    {permissionStatus.toUpperCase()}
-                </Text>
-            </View>
-
-            <View style={styles.debugRow}>
-                <Text style={[styles.debugLabel, { color: theme.text }]}>Microfone:</Text>
-                <Text style={[
-                    styles.debugValue, 
-                    { color: listening ? theme.success : theme.textSecondary }
-                ]}>
-                    {listening ? "ATIVO" : "PARADO"}
-                </Text>
-            </View>
-
-            <View style={styles.debugRow}>
-                <Text style={[styles.debugLabel, { color: theme.text }]}>Nível de Entrada:</Text>
-                <View style={styles.levelBarContainer}>
-                    <View 
-                        style={[
-                            styles.levelBarFill, 
-                            { 
-                                width: `${inputLevel * 100}%`,
-                                backgroundColor: inputLevel > 0.05 ? theme.success : theme.textSecondary
-                            }
-                        ]} 
-                    />
-                </View>
-                <Text style={[styles.debugValue, { color: inputLevelColor, marginLeft: 8 }]}>
-                    {inputLevelLabel}
-                </Text>
-            </View>
-        </View>
+        {/* Start Button */}
+        {!demoMode && (
+        <TouchableOpacity 
+            onPress={toggleTuner}
+            style={[styles.startBtn, { backgroundColor: listening ? '#E53935' : theme.primary }]}
+        >
+            <Ionicons name={listening ? "stop" : "mic"} size={24} color="#FFF" />
+            <Text style={styles.startBtnText}>
+                {listening ? "PARAR" : "INICIAR"}
+            </Text>
+        </TouchableOpacity>
+        )}
+        
+        {demoMode && (
+            <TouchableOpacity onPress={() => setDemoMode(false)} style={styles.demoBadge}>
+                <Text style={styles.demoText}>MODO DEMO (Toque para sair)</Text>
+            </TouchableOpacity>
+        )}
 
       </View>
     </SafeAreaView>
   );
 }
 
+// Settings Component
+const SettingsView = ({ theme, onClose, config, setConfig, toggleMode, currentMode }: any) => {
+    const styles = useMemo(() => createStyles(theme), [theme]);
+    
+    const NumberControl = ({ label, value, setter, min, max, step, format }: any) => (
+        <View style={styles.settingRow}>
+            <Text style={styles.settingLabel}>{label}</Text>
+            <View style={styles.ctrlGroup}>
+                <TouchableOpacity onPress={() => setter((v: number) => Math.max(min, +(v - step).toFixed(3)))} style={styles.ctrlBtn}>
+                    <Text style={styles.ctrlBtnText}>-</Text>
+                </TouchableOpacity>
+                <Text style={styles.settingValue}>{format ? format(value) : value}</Text>
+                <TouchableOpacity onPress={() => setter((v: number) => Math.min(max, +(v + step).toFixed(3)))} style={styles.ctrlBtn}>
+                    <Text style={styles.ctrlBtnText}>+</Text>
+                </TouchableOpacity>
+            </View>
+        </View>
+    );
+
+    return (
+        <SafeAreaView style={styles.container}>
+            <View style={styles.header}>
+                <Text style={styles.headerTitle}>Configurações</Text>
+                <TouchableOpacity onPress={onClose} style={styles.iconBtn}>
+                    <Ionicons name="close" size={24} color={theme.text} />
+                </TouchableOpacity>
+            </View>
+            <View style={styles.settingsContent}>
+                <NumberControl 
+                    label="Ganho do Microfone" 
+                    value={config.micGain} 
+                    setter={setConfig.setMicGain} 
+                    min={0.1} max={5.0} step={0.1} 
+                    format={(v: number) => `${v.toFixed(1)}x`}
+                />
+                <NumberControl 
+                    label="Referência A4" 
+                    value={config.a4Ref} 
+                    setter={config.setA4Ref} 
+                    min={430} max={450} step={1} 
+                    format={(v: number) => `${v} Hz`}
+                />
+                <NumberControl 
+                    label="Suavização (Frames)" 
+                    value={config.smoothing} 
+                    setter={config.setSmoothing} 
+                    min={0} max={10} step={1} 
+                />
+                 <NumberControl 
+                    label="Sensibilidade (Ruído)" 
+                    value={config.noiseThreshold} 
+                    setter={config.setNoiseThreshold} 
+                    min={0.001} max={0.1} step={0.005} 
+                />
+                
+                <View style={styles.settingRow}>
+                    <Text style={styles.settingLabel}>Modo Demonstração</Text>
+                    <TouchableOpacity 
+                        style={[styles.toggleBtn, { backgroundColor: config.demoMode ? theme.success : theme.surface }]}
+                        onPress={() => config.setDemoMode(!config.demoMode)}
+                    >
+                        <Text style={{ color: config.demoMode ? '#FFF' : theme.text }}>{config.demoMode ? "ATIVADO" : "DESATIVADO"}</Text>
+                    </TouchableOpacity>
+                </View>
+            </View>
+        </SafeAreaView>
+    );
+};
+
 const createStyles = (theme: any) => StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: theme.background,
+    backgroundColor: '#121214', // Dark background as requested
   },
   header: {
     flexDirection: 'row',
@@ -500,178 +432,281 @@ const createStyles = (theme: any) => StyleSheet.create({
     justifyContent: 'space-between',
     padding: 16,
     borderBottomWidth: 1,
-    borderBottomColor: theme.border,
-  },
-  backBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    width: 80,
-  },
-  backText: {
-    color: theme.text,
-    fontSize: 16,
-    marginLeft: 4,
+    borderBottomColor: '#333',
   },
   headerTitle: {
-    color: theme.text,
-    fontSize: 20,
-    fontWeight: 'bold',
+    color: '#E1E1E6',
+    fontSize: 16,
+    fontWeight: '600',
   },
-  content: {
+  iconBtn: {
+    padding: 12,
+    backgroundColor: theme.surfaceVariant || '#333', // Use theme or fallback
+    borderRadius: 24, // Circle
+    marginHorizontal: 4,
+    ...Platform.select({
+        ios: {
+            shadowColor: '#000',
+            shadowOffset: { width: 0, height: 2 },
+            shadowOpacity: 0.25,
+            shadowRadius: 3.84,
+        },
+        android: {
+            elevation: 4,
+        },
+    }),
+  },
+  mainContent: {
     flex: 1,
     alignItems: 'center',
-    justifyContent: 'center',
-    padding: 20,
+    paddingTop: 40,
   },
-  noteContainer: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
+  // Gauge
+  gaugeArea: {
+    width: 300,
+    height: 150, // Half circle
+    alignItems: 'center',
+    justifyContent: 'flex-start', // Show top half of the circle
+    overflow: 'hidden',
     marginBottom: 20,
   },
-  noteText: {
-    fontSize: 120,
-    fontWeight: 'bold',
+  gaugeContainer: {
+    width: 300,
+    height: 300,
+    borderRadius: 150,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  octaveText: {
-    fontSize: 40,
-    color: theme.textSecondary,
-    marginLeft: 8,
+  arcMask: {
+    position: 'absolute',
+    width: 280,
+    height: 280,
+    borderRadius: 140,
+    borderWidth: 2,
+    borderColor: '#333',
+  },
+  arcLine: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 140,
+    borderWidth: 2,
+    opacity: 0.3,
+  },
+  zoneSector: {
+    position: 'absolute',
+    top: 0,
+    width: 20, // Approx width for +/- 5 cents at top
+    height: 150,
+    backgroundColor: 'rgba(76, 175, 80, 0.2)',
+    // Complex rotation logic simplified for UI
+  },
+  ticksContainer: {
+    position: 'absolute',
+    width: '100%',
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  gaugeTick: {
+    position: 'absolute',
+    width: 2,
+    backgroundColor: '#666',
+    top: '50%',
+    left: '50%',
+    marginLeft: -1,
+    marginTop: -1, // Center pivot
+  },
+  tickLabel: {
+    color: '#888',
+    fontSize: 10,
+    marginTop: -20,
+    textAlign: 'center',
+    width: 40,
+    marginLeft: -20,
+  },
+  needleContainer: {
+    position: 'absolute',
+    width: '100%',
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  needle: {
+    width: 4,
+    height: 140,
+    borderRadius: 2,
+    position: 'absolute',
+    top: 10, // Offset from edge
+  },
+  pivot: {
+    position: 'absolute',
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: '#121214',
+    borderWidth: 2,
+    borderColor: '#666',
+  },
+  // Ruler
+  rulerContainer: {
+    width: 320,
+    height: 60,
+    marginTop: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rulerLine: {
+    width: 300,
+    height: 2,
+    backgroundColor: '#444',
+  },
+  rulerCenterMarker: {
+    position: 'absolute',
+    width: 2,
+    height: 10,
+    backgroundColor: '#444',
+    top: 25,
+  },
+  rulerMarkerObj: {
+    position: 'absolute',
+    top: 15,
+  },
+  rulerKnob: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    marginLeft: -6,
+  },
+  rulerLabels: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    width: 320,
+    paddingHorizontal: 10,
+    marginTop: 8,
+  },
+  rulerText: {
+    color: '#666',
+    fontSize: 12,
+  },
+  // Note Info
+  noteContainer: {
+    alignItems: 'center',
+    marginTop: 30,
+    marginBottom: 40,
+  },
+  bigNote: {
+    fontSize: 72,
+    fontWeight: 'bold',
+    color: '#E1E1E6',
+    includeFontPadding: false,
+  },
+  octave: {
+    fontSize: 32,
+    color: '#888',
   },
   statsRow: {
     flexDirection: 'row',
-    gap: 20,
-    marginBottom: 60,
+    alignItems: 'center',
+    marginTop: 8,
   },
   statText: {
+    color: '#888',
     fontSize: 18,
-    color: theme.textSecondary,
     fontVariant: ['tabular-nums'],
   },
-  meterContainer: {
-    alignItems: 'center',
-    marginBottom: 60,
+  statSeparator: {
+    color: '#444',
+    marginHorizontal: 10,
   },
-  meterScale: {
-    height: 4,
-    backgroundColor: theme.border,
-    borderRadius: 2,
-    position: 'relative',
-    justifyContent: 'center',
-    alignItems: 'center',
+  statusLabel: {
+    marginTop: 12,
+    fontSize: 16,
+    fontWeight: '600',
+    letterSpacing: 1,
+    textTransform: 'uppercase',
   },
-  centerMarker: {
-    width: 2,
-    height: 20,
-    position: 'absolute',
-  },
-  needle: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    position: 'absolute',
-    borderWidth: 2,
-    borderColor: '#FFF',
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 3.84,
-    elevation: 5,
-  },
-  meterLabels: {
+  // Controls
+  startBtn: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    width: 300,
+    alignItems: 'center',
+    backgroundColor: '#8257E5',
+    paddingVertical: 16,
+    paddingHorizontal: 32,
+    borderRadius: 32,
+    gap: 12,
+  },
+  startBtnText: {
+    color: '#FFF',
+    fontSize: 18,
+    fontWeight: '600',
+  },
+  demoBadge: {
+    padding: 8,
+    backgroundColor: '#2D2D30',
+    borderRadius: 8,
     marginTop: 10,
   },
-  meterLabel: {
-    color: theme.textSecondary,
-    fontSize: 16,
+  demoText: {
+    color: '#4CAF50',
+    fontSize: 12,
     fontWeight: 'bold',
   },
-  actionButton: {
+  errorBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 16,
-    paddingHorizontal: 40,
-    borderRadius: 50,
+    backgroundColor: 'rgba(255, 160, 0, 0.1)',
+    padding: 12,
+    borderRadius: 8,
+    marginHorizontal: 20,
+    marginBottom: 20,
     gap: 10,
   },
-  actionButtonText: {
-    color: '#FFFFFF',
+  errorText: {
+    color: '#FFA000',
+    fontSize: 14,
+    flex: 1,
+  },
+  // Settings
+  settingsContent: {
+    padding: 20,
+    gap: 24,
+  },
+  settingRow: {
+    marginBottom: 16,
+  },
+  settingLabel: {
+    color: '#888',
+    marginBottom: 8,
+    fontSize: 14,
+  },
+  ctrlGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#202024',
+    borderRadius: 8,
+    padding: 4,
+  },
+  ctrlBtn: {
+    padding: 12,
+    backgroundColor: '#2D2D30',
+    borderRadius: 6,
+    width: 48,
+    alignItems: 'center',
+  },
+  ctrlBtnText: {
+    color: '#FFF',
     fontSize: 18,
     fontWeight: 'bold',
   },
-  warningBox: {
-    backgroundColor: 'rgba(245, 158, 11, 0.1)',
-    padding: 16,
-    borderRadius: 8,
-    marginBottom: 20,
-    flexDirection: 'row',
-    gap: 12,
-    maxWidth: 400,
-  },
-  warningText: {
-    color: theme.warning,
-    flex: 1,
-    fontSize: 14,
-  },
-errorContainer: {
-      marginTop: 20,
-      alignItems: 'center',
-  },
-  errorText: {
-    color: theme.error,
+  settingValue: {
+    color: '#E1E1E6',
     fontSize: 16,
-    textAlign: 'center',
-    marginBottom: 10,
+    fontWeight: '600',
   },
-  settingsBtn: {
-      padding: 10,
-      backgroundColor: theme.surface,
-      borderRadius: 8,
-      borderWidth: 1,
-      borderColor: theme.border,
+  toggleBtn: {
+    padding: 12,
+    borderRadius: 8,
+    alignItems: 'center',
   },
-  settingsBtnText: {
-      color: theme.text,
-  },
-  debugPanel: {
-      marginTop: 40,
-      width: '100%',
-      padding: 15,
-      backgroundColor: theme.surface,
-      borderRadius: 10,
-      borderWidth: 1,
-      borderColor: theme.border,
-  },
-  debugTitle: {
-      fontSize: 12,
-      fontWeight: 'bold',
-      marginBottom: 10,
-      textAlign: 'center',
-  },
-  debugRow: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      marginBottom: 8,
-  },
-  debugLabel: {
-      fontSize: 14,
-  },
-  debugValue: {
-      fontSize: 14,
-      fontWeight: 'bold',
-  },
-  levelBarContainer: {
-      width: 150,
-      height: 10,
-      backgroundColor: theme.border,
-      borderRadius: 5,
-      overflow: 'hidden',
-  },
-  levelBarFill: {
-      height: '100%',
-      backgroundColor: theme.success,
-  }
 });

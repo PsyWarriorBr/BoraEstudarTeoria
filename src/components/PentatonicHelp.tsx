@@ -49,8 +49,8 @@ const createStyles = (theme: ThemeColors) => StyleSheet.create({
   container: {
     backgroundColor: theme.chipBg, // Slightly different from card bg for contrast
     borderRadius: 12,
-    padding: 16,
-    marginTop: 16,
+    padding: 12,
+    // marginTop: 16, // Removed to allow parent to control spacing
     borderWidth: 1,
     borderColor: theme.border,
     borderLeftWidth: 4, // Stylish left accent

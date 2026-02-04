@@ -19,7 +19,7 @@ interface ThemeProviderProps {
 const STORAGE_KEY = 'app_theme_mode';
 
 export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
-  const [mode, setModeState] = useState<ThemeMode>('dark'); // Default to dark
+  const [mode, setModeState] = useState<ThemeMode>('light');
 
   useEffect(() => {
     // Load persisted theme
@@ -29,9 +29,7 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
         if (storedMode === 'dark' || storedMode === 'light') {
           setModeState(storedMode);
         } else {
-          // Fallback to system preference if no stored preference
-          const colorScheme = Appearance.getColorScheme();
-          setModeState(colorScheme === 'light' ? 'light' : 'dark');
+          setModeState('light');
         }
       } catch (e) {
         console.error('Failed to load theme mode', e);

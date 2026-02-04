@@ -1,0 +1,15 @@
+{
+  "name": "oboe-sampler",
+  "version": "1.0.0",
+  "description": "Low latency Oboe sampler for Expo",
+  "main": "index.ts",
+  "keywords": [
+    "react-native",
+    "expo",
+    "oboe",
+    "audio"
+  ],
+  "author": "Trae",
+  "dependencies": {},
+  "devDependencies": {}
+}

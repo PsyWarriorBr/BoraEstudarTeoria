@@ -81,10 +81,21 @@ class WebMicrophone implements MicrophoneInterface {
     this.isRunning = false;
     if (this.animationFrameId) cancelAnimationFrame(this.animationFrameId);
     
-    if (this.mediaStream) {
-      this.mediaStream.getTracks().forEach(track => track.stop());
+    try {
+      if (this.source) {
+        this.source.disconnect();
+        this.source = null;
+      }
+      const tracks = this.mediaStream && typeof this.mediaStream.getTracks === 'function'
+        ? this.mediaStream.getTracks()
+        : [];
+      tracks.forEach(track => {
+        try {
+          if (track && typeof track.stop === 'function') track.stop();
+        } catch {}
+      });
       this.mediaStream = null;
-    }
+    } catch {}
     
     if (this.audioContext) {
       this.audioContext.close();
@@ -146,54 +157,61 @@ class NativeMicrophone implements MicrophoneInterface {
   private isRunning = false;
 
   async start(callback: AudioBufferCallback): Promise<void> {
+    console.log("[NativeMicrophone] Start called. AudioRecord:", AudioRecord);
     if (!AudioRecord) {
         console.warn("AudioRecord module not loaded.");
-        return;
+        throw new Error("NATIVE_MODULE_MISSING");
     }
     
     if (this.isRunning) return;
 
-    const options = {
-      sampleRate: 44100,
-      channels: 1,
-      bitsPerSample: 16,
-      audioSource: 1,
-      wavFile: 'test.wav',
-      bufferSize: 2048
-    };
+    try {
+        const options = {
+            sampleRate: 44100,
+            channels: 1,
+            bitsPerSample: 16,
+            audioSource: 1,
+            wavFile: 'test.wav',
+            bufferSize: 1024
+        };
 
-    AudioRecord.init(options);
-    
-    // Remove previous listeners just in case (though init might not clear them)
-    // Actually AudioRecord.on returns a subscription, but the library might not expose a clean removeAll.
-    // Ideally we assume stop() was called.
+        console.log("[NativeMicrophone] Calling init...");
+        AudioRecord.init(options);
+        console.log("[NativeMicrophone] Init success.");
+        
+        AudioRecord.on('data', (data: string) => {
+            if (!this.isRunning) return; 
+            const chunk = Buffer.from(data, 'base64');
+            const floats = new Float32Array(chunk.length / 2);
+            for (let i = 0; i < floats.length; i++) {
+                const int16 = chunk.readInt16LE(i * 2);
+                floats[i] = int16 / 32768.0;
+            }
+            callback(floats);
+        });
 
-    AudioRecord.on('data', (data: string) => {
-      if (!this.isRunning) return; // Ignore data if stopped
-      
-      // data is base64 encoded PCM
-      const chunk = Buffer.from(data, 'base64');
-      // 16-bit PCM -> Float32
-      const floats = new Float32Array(chunk.length / 2);
-      for (let i = 0; i < floats.length; i++) {
-         // Convert Int16 to Float32 [-1.0, 1.0]
-         // Reading little-endian 16-bit integer
-         const int16 = chunk.readInt16LE(i * 2);
-         floats[i] = int16 / 32768.0;
-      }
-      callback(floats);
-    });
-
-    this.isRunning = true;
-    AudioRecord.start();
+        this.isRunning = true;
+        console.log("[NativeMicrophone] Calling start...");
+        AudioRecord.start();
+        console.log("[NativeMicrophone] Start success.");
+    } catch (e: any) {
+        console.error("[NativeMicrophone] Error:", e);
+        throw e;
+    }
   }
 
   stop(): void {
     if (AudioRecord) {
         this.isRunning = false;
-        AudioRecord.stop();
-        // We can't easily remove specific listeners without storing the subscription, 
-        // but checking isRunning in the callback handles the logic.
+        try {
+            const result = AudioRecord.stop();
+            // Handle if stop returns a Promise (async) to avoid Unhandled Promise Rejection
+            if (result && typeof result.catch === 'function') {
+                result.catch((e: any) => console.warn("[NativeMicrophone] Stop error (ignorable):", e));
+            }
+        } catch (e) {
+            console.warn("[NativeMicrophone] Stop error (ignorable):", e);
+        }
     }
   }
 }

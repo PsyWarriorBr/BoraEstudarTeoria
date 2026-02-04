@@ -1,12 +1,12 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Platform } from 'react-native';
+import React, { useState, useEffect, useRef, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react';
+import { View, Text, TouchableOpacity, StyleSheet, Platform, ActivityIndicator } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { WebView } from 'react-native-webview';
-import { SYNTH_HTML } from '../lib/synth';
-import { webSynth } from '../lib/audio';
 import { NOTES } from '../lib/constants';
 import { useTheme } from '../lib/themeContext';
 import { ThemeColors } from '../lib/theme';
+import { audioEngine } from '../lib/audio';
+import { playCountIn, stopCountIn } from '../lib/countInPlayer';
+import * as Tone from 'tone';
 
 interface Props {
   sequence: number[]; // Array of MIDI notes
@@ -17,7 +17,25 @@ interface Props {
 
 export type ExecutionMode = 'up' | 'down' | 'pingpong';
 
-export default function ScalePlayer({ sequence, onTick, onPlayStateChange, compact = false }: Props) {
+interface NoteDisplayHandle {
+    setNote: (noteName: string | null) => void;
+}
+
+const NoteDisplay = forwardRef<NoteDisplayHandle, { style: any }>((props, ref) => {
+    const [noteName, setNoteName] = useState<string | null>(null);
+
+    useImperativeHandle(ref, () => ({
+        setNote: (name) => setNoteName(name)
+    }));
+
+    if (!noteName) return null;
+
+    return (
+        <Text style={props.style}>Nota atual: {noteName}</Text>
+    );
+});
+
+const ScalePlayer = ({ sequence, onTick, onPlayStateChange, compact = false }: Props) => {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme, compact), [theme, compact]);
 
@@ -25,126 +43,233 @@ export default function ScalePlayer({ sequence, onTick, onPlayStateChange, compa
   const [bpm, setBpm] = useState(120);
   const [mode, setMode] = useState<ExecutionMode>('pingpong');
   const [isPlaying, setIsPlaying] = useState(false);
-  const [currentNoteIndex, setCurrentNoteIndex] = useState<number | null>(null);
+  const [isCountingIn, setIsCountingIn] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  
+  // Ref for isolated UI updates (Performance Optimization)
+  const noteDisplayRef = useRef<NoteDisplayHandle>(null);
 
   // Refs for Scheduler (Source of Truth)
   const bpmRef = useRef(bpm);
   const modeRef = useRef(mode);
   const isPlayingRef = useRef(isPlaying);
-  const timerRef = useRef<any>(null); // Store timer ID
+  const isCountingInRef = useRef(isCountingIn);
+  const isLoadingRef = useRef(isLoading);
+  const schedulerTimerRef = useRef<any>(null); // Store setInterval ID
   const indexRef = useRef(0);
   const directionRef = useRef(1); // 1 = up, -1 = down
   const notesRef = useRef<number[]>([]);
-  const webViewRef = useRef<WebView>(null);
+  const nextNoteTimeRef = useRef(0); // The time the next note is due
+  const onTickRef = useRef(onTick);
+  const currentRunIdRef = useRef(0); // Prevent race conditions
 
   // Sync State to Refs
   useEffect(() => { bpmRef.current = bpm; }, [bpm]);
   useEffect(() => { modeRef.current = mode; }, [mode]);
+  useEffect(() => { onTickRef.current = onTick; }, [onTick]);
   useEffect(() => { 
     isPlayingRef.current = isPlaying;
+    isCountingInRef.current = isCountingIn;
+    isLoadingRef.current = isLoading;
     if (onPlayStateChange) onPlayStateChange(isPlaying);
-  }, [isPlaying, onPlayStateChange]);
+  }, [isPlaying, isCountingIn, isLoading, onPlayStateChange]);
   
   // Sync Sequence to Refs (Handle Shape Change)
   useEffect(() => {
-    // If sequence changed, we must restart logic or at least update notes
-    const oldLen = notesRef.current.length;
+    // Always update the notes ref immediately
     notesRef.current = sequence;
     
     if (isPlayingRef.current) {
-        // Option A: Stop and Restart automatically
-        console.log('UI: Sequence changed, restarting...');
-        stopScheduler();
+        console.log('UI: Sequence changed, updating playback refs (no restart)');
+        // Optional: Reset index to 0 if we want to restart the pattern
+        // But for smooth transitions, we might just let it continue.
+        // Let's reset to 0 to be safe and consistent.
+        indexRef.current = 0;
         
-        // Short delay to ensure clean state then restart
-        timerRef.current = setTimeout(() => {
-             startScheduler();
-        }, 100);
+        // No need to stop/start scheduler!
+        // The scheduler loop reads notesRef.current dynamically.
     }
   }, [sequence]); // Dependency on sequence array
 
   // --- Scheduler Logic ---
 
-  const playNote = (noteIndex: number) => {
+  // Unmount Check
+  const isMounted = useRef(true);
+  useEffect(() => {
+    isMounted.current = true;
+    return () => { isMounted.current = false; };
+  }, []);
+
+  // The Look-ahead Scheduler
+  const scheduleAheadTime = 0.1; // Schedule audio 100ms ahead
+  const lookahead = 25.0; // Check every 25ms
+
+  // Platform-agnostic time provider
+  const getNow = () => {
+      return audioEngine.now();
+  };
+
+  const playNylonMidi = (midi: number, time?: number) => {
+      audioEngine.playNote(midi, 127, time);
+  };
+
+  const scheduler = useCallback(() => {
+      // While there are notes that will need to play before the next interval,
+      // schedule them and advance the pointer.
+      const now = getNow();
+      
+      // Safety break to prevent infinite loops if nextNoteTimeRef is too far behind
+      let iterations = 0;
+      while (nextNoteTimeRef.current < now + scheduleAheadTime && iterations < 50) {
+          scheduleNote(indexRef.current, nextNoteTimeRef.current);
+          advanceIndex();
+          iterations++;
+      }
+  }, []);
+
+  const scheduleNote = (noteIndex: number, time: number) => {
+      if (!isMounted.current) return;
       const midi = notesRef.current[noteIndex];
       if (midi === undefined) return;
 
-      // 1. Update UI
-      setCurrentNoteIndex(noteIndex);
-      if (onTick) onTick(noteIndex);
-
-      // 2. Produce Sound
+      // 1. Schedule Sound
+      // On Web: Tone.js uses 'time' to schedule precisely.
+      // On Native: We play immediately if time is close to now, or use setTimeout?
+      // Since native player implementation ignores 'time', we should only call it when it's time to play.
+      // BUT, the scheduler loop runs ahead of time.
+      
       if (Platform.OS === 'web') {
-          webSynth.playTone(midi);
+          playNylonMidi(midi, time);
       } else {
-          webViewRef.current?.postMessage(JSON.stringify({ 
-              command: 'PLAY_TONE', 
-              note: midi 
-          }));
+          // Native: Use setTimeout to delay the play until the correct time
+          const now = getNow();
+          const delayMs = Math.max(0, (time - now) * 1000);
+          
+          setTimeout(() => {
+              if (isMounted.current && isPlayingRef.current) {
+                  playNylonMidi(midi); // Play immediately
+              }
+          }, delayMs);
       }
+
+      // 2. Schedule UI Update (synced with audio time)
+      const now = getNow();
+      const delayMs = Math.max(0, (time - now) * 1000);
+      
+      setTimeout(() => {
+          if (!isMounted.current) return;
+          const noteName = NOTES[midi % 12];
+          noteDisplayRef.current?.setNote(noteName);
+          if (onTickRef.current) onTickRef.current(noteIndex);
+      }, delayMs);
   };
 
-  const scheduleNextTick = () => {
-      if (!isPlayingRef.current) return;
+  const advanceIndex = () => {
+      const secondsPerBeat = 60.0 / bpmRef.current;
+      nextNoteTimeRef.current += secondsPerBeat;
 
-      // Calculate Interval based on CURRENT BPM
-      const intervalMs = 60000 / bpmRef.current;
-      
-      timerRef.current = setTimeout(() => {
-          if (!isPlayingRef.current) return;
+      // Calculate Next Index based on CURRENT Mode
+      const len = notesRef.current.length;
+      const currentMode = modeRef.current;
+      let nextIndex = indexRef.current;
 
-          // 1. Play Current Note
-          playNote(indexRef.current);
-
-          // 2. Calculate Next Index based on CURRENT Mode
-          const len = notesRef.current.length;
-          const currentMode = modeRef.current;
-          let nextIndex = indexRef.current;
-
-          if (currentMode === 'up') {
-              nextIndex++;
-              if (nextIndex >= len) nextIndex = 0;
-          } else if (currentMode === 'down') {
-              nextIndex--;
-              if (nextIndex < 0) nextIndex = len - 1;
-          } else if (currentMode === 'pingpong') {
-              nextIndex += directionRef.current;
-              
-              if (nextIndex >= len) {
-                  // Hit top
-                  if (len > 1) {
-                      nextIndex = len - 2;
-                      directionRef.current = -1;
-                  } else {
-                      nextIndex = 0;
-                  }
-              } else if (nextIndex < 0) {
-                  // Hit bottom
-                  if (len > 1) {
-                      nextIndex = 1;
-                      directionRef.current = 1;
-                  } else {
-                      nextIndex = 0;
-                  }
+      if (currentMode === 'up') {
+          nextIndex++;
+          if (nextIndex >= len) nextIndex = 0;
+      } else if (currentMode === 'down') {
+          nextIndex--;
+          if (nextIndex < 0) nextIndex = len - 1;
+      } else if (currentMode === 'pingpong') {
+          nextIndex += directionRef.current;
+          
+          if (nextIndex >= len) {
+              // Hit top
+              if (len > 1) {
+                  nextIndex = len - 2;
+                  directionRef.current = -1;
+              } else {
+                  nextIndex = 0;
+              }
+          } else if (nextIndex < 0) {
+              // Hit bottom
+              if (len > 1) {
+                  nextIndex = 1;
+                  directionRef.current = 1;
+              } else {
+                  nextIndex = 0;
               }
           }
-          
-          // Update Index Ref
-          indexRef.current = nextIndex;
-
-          // 3. Schedule Recursive
-          scheduleNextTick();
-
-      }, intervalMs);
+      }
+      
+      // Update Index Ref
+      indexRef.current = nextIndex;
   };
 
   const startScheduler = async () => {
+      console.log('UI: startScheduler called');
       if (notesRef.current.length === 0) return;
-      
-      // Initialize Audio Context (Web)
-      if (Platform.OS === 'web') {
-          await webSynth.init();
+      if (isLoadingRef.current || isCountingInRef.current) {
+          console.log('UI: startScheduler ignored (busy)');
+          return;
       }
+      
+      // Increment Run ID to invalidate any previous pending operations
+      const runId = ++currentRunIdRef.current;
+
+      isLoadingRef.current = true;
+      setIsLoading(true);
+
+      // Stop any existing sounds/loops immediately
+      stopCountIn();
+      audioEngine.stopAll();
+
+      // Ensure Audio Context is running (Mobile Safari)
+      if (Platform.OS === 'web' && Tone.context.state !== 'running') {
+          await Tone.start();
+          if (runId !== currentRunIdRef.current) return;
+      }
+
+      // Initialize Audio Engine
+      await audioEngine.init();
+      if (runId !== currentRunIdRef.current) return;
+      if (!isLoadingRef.current) return;
+      
+      // Pre-load ALL notes in the sequence to prevent stuttering on first play
+      if (notesRef.current.length > 0) {
+          await audioEngine.preloadNotes(notesRef.current);
+          if (runId !== currentRunIdRef.current) return;
+          if (!isMounted.current || !isLoadingRef.current) return;
+          // Allow CPU/Audio engine to settle after loading burst
+          await new Promise(r => setTimeout(r, 200));
+          if (runId !== currentRunIdRef.current) return;
+          if (!isMounted.current || !isLoadingRef.current) return;
+      }
+
+      setIsLoading(false);
+      
+      // Count-in Phase
+      if (runId !== currentRunIdRef.current) return;
+      
+      setIsCountingIn(true);
+      isCountingInRef.current = true;
+      
+      console.log('UI: Starting Count-In');
+      await playCountIn();
+      
+      if (runId !== currentRunIdRef.current) {
+          console.log('UI: Scheduler aborted after count-in (Run ID mismatch)');
+          return;
+      }
+      
+      setIsCountingIn(false);
+      isCountingInRef.current = false;
+      
+      noteDisplayRef.current?.setNote(null); // Clear notes
+      
+      // Double-check runId before playing
+      if (runId !== currentRunIdRef.current) return;
+
+      if (!isMounted.current) return;
 
       // Reset State
       setIsPlaying(true);
@@ -158,58 +283,72 @@ export default function ScalePlayer({ sequence, onTick, onPlayStateChange, compa
       }
       directionRef.current = 1;
 
-      // Play First Note Immediately
-      playNote(indexRef.current);
-      
-      // Prepare next index
-      // (Logic same as loop, but we need to advance ONCE after first note to not repeat it immediately if we just used setTimeout 0)
-      // Actually, standard way is: Play -> Wait -> Play Next.
-      // So we just scheduled next tick.
-      
-      // Advance index for the NEXT tick
-      const len = notesRef.current.length;
-      if (modeRef.current === 'up') {
-          indexRef.current++; 
-          if (indexRef.current >= len) indexRef.current = 0;
-      } else if (modeRef.current === 'down') {
-          indexRef.current--; 
-          if (indexRef.current < 0) indexRef.current = len - 1;
-      } else if (modeRef.current === 'pingpong') {
-           // If len > 1, next is 1. If len=1, next is 0.
-           if (len > 1) indexRef.current = 1;
-           else indexRef.current = 0;
-           directionRef.current = 1;
-      }
+      // Initialize timing
+      // Start slightly in the future to allow for scheduling processing
+      nextNoteTimeRef.current = getNow() + 0.1;
 
-      scheduleNextTick();
+      // Start the look-ahead loop
+      // Defensive: Clear any existing interval just in case
+      if (schedulerTimerRef.current) {
+          console.warn('UI: Clearing existing scheduler interval before starting new one');
+          clearInterval(schedulerTimerRef.current);
+      }
+      
+      console.log(`UI: Starting Scheduler Loop (RunID: ${runId})`);
+      schedulerTimerRef.current = setInterval(scheduler, lookahead);
   };
 
-  const stopScheduler = useCallback(() => {
+  const stopScheduler = useCallback((isUnmounting = false) => {
       console.log('UI: Stopping Scheduler');
       
-      // Clear Timer
-      if (timerRef.current) {
-          clearTimeout(timerRef.current);
-          timerRef.current = null;
+      // Invalidate any pending startScheduler operations
+      currentRunIdRef.current++;
+
+      // Clear Interval
+      if (schedulerTimerRef.current) {
+          clearInterval(schedulerTimerRef.current);
+          schedulerTimerRef.current = null;
       }
 
-      // Update State
-      setIsPlaying(false);
-      isPlayingRef.current = false;
-      setCurrentNoteIndex(null);
-      if (onTick) onTick(-1);
-      
-      // Stop Engine (Web only needs to stop if it was holding a note, but playTone is fire-and-forget envelope)
-      // Native might need STOP to clear any pending things
-      if (Platform.OS !== 'web') {
-           webViewRef.current?.postMessage(JSON.stringify({ command: 'STOP' }));
+      // Cancel Tone.Draw scheduled events
+      if (Tone.Draw && typeof Tone.Draw.cancel === 'function') {
+        Tone.Draw.cancel();
       }
-  }, [onTick]);
+
+      // Stop Sound
+      stopCountIn();
+      audioEngine.stopAll(); // Always stop audio
+
+      // Update State
+      if (!isUnmounting) {
+          setIsPlaying(false);
+          setIsLoading(false);
+          setIsCountingIn(false);
+          
+          // Reset Refs
+          isPlayingRef.current = false;
+          isLoadingRef.current = false;
+          isCountingInRef.current = false;
+          
+          if (onPlayStateChange) onPlayStateChange(false);
+          
+          noteDisplayRef.current?.setNote(null);
+          if (onTickRef.current) onTickRef.current(-1);
+      }
+  }, [onPlayStateChange]);
 
   // --- Handlers ---
 
   const handlePlay = () => {
-      if (isPlayingRef.current) return;
+      console.log('UI: handlePlay pressed');
+      if (isPlayingRef.current || isCountingInRef.current || isLoadingRef.current) {
+          console.log('UI: handlePlay ignored (busy)', { 
+              playing: isPlayingRef.current, 
+              counting: isCountingInRef.current, 
+              loading: isLoadingRef.current 
+          });
+          return;
+      }
       startScheduler();
   };
 
@@ -220,15 +359,9 @@ export default function ScalePlayer({ sequence, onTick, onPlayStateChange, compa
   // Cleanup on unmount
   useEffect(() => {
       return () => {
-          stopScheduler();
+          stopScheduler(true);
       };
   }, [stopScheduler]);
-
-  const handleMessage = (event: any) => {
-      // Only for logging/debugging from WebView
-      // The tick logic is now HERE in RN, so we don't expect TICK messages from WebView anymore
-      // unless we left legacy code running.
-  };
 
   const changeBpm = (delta: number) => {
       setBpm(prev => Math.max(40, Math.min(1000, prev + delta)));
@@ -238,24 +371,9 @@ export default function ScalePlayer({ sequence, onTick, onPlayStateChange, compa
       setMode(m);
   };
 
-  const currentNoteName = currentNoteIndex !== null && sequence[currentNoteIndex] 
-      ? NOTES[sequence[currentNoteIndex] % 12] 
-      : null;
-
   if (compact) {
     return (
       <View style={styles.container}>
-        {Platform.OS !== 'web' && (
-            <View style={{ height: 0, width: 0, opacity: 0 }}>
-              <WebView
-                  ref={webViewRef}
-                  originWhitelist={['*']}
-                  source={{ html: SYNTH_HTML }}
-                  onMessage={handleMessage}
-                  javaScriptEnabled={true}
-              />
-            </View>
-        )}
         
         <View style={styles.compactRow}>
             <View style={styles.compactButtonGroup}>
@@ -315,36 +433,28 @@ export default function ScalePlayer({ sequence, onTick, onPlayStateChange, compa
         <Text style={styles.headerIcon}>🎵</Text>
       </View>
 
-      {Platform.OS !== 'web' && (
-          <View style={{ height: 0, width: 0, opacity: 0 }}>
-            <WebView
-                ref={webViewRef}
-                originWhitelist={['*']}
-                source={{ html: SYNTH_HTML }}
-                onMessage={handleMessage}
-                javaScriptEnabled={true}
-            />
-          </View>
-      )}
-
 
       <View style={styles.statusRow}>
           <Text style={styles.statusText}>
-              Status: <Text style={{ color: isPlaying ? '#22c55e' : '#888' }}>{isPlaying ? 'Tocando' : 'Parado'}</Text>
+              Status: <Text style={{ color: isPlaying ? '#22c55e' : isCountingIn ? '#eab308' : isLoading ? '#3b82f6' : '#888' }}>
+                {isPlaying ? 'Tocando' : isCountingIn ? 'Contagem...' : isLoading ? 'Carregando...' : 'Parado'}
+              </Text>
           </Text>
-          {currentNoteName && (
-              <Text style={styles.noteText}>Nota atual: {currentNoteName}</Text>
-          )}
+          <NoteDisplay ref={noteDisplayRef} style={styles.noteText} />
       </View>
 
       <View style={styles.controlsRow}>
         <View style={styles.buttonsGroup}>
             <TouchableOpacity 
-                style={[styles.playButton, isPlaying && styles.disabledButton]} 
+                style={[styles.playButton, (isPlaying || isCountingIn || isLoading) && styles.disabledButton]} 
                 onPress={handlePlay}
-                disabled={isPlaying}
+                disabled={isPlaying || isCountingIn || isLoading}
             >
-                <Text style={styles.buttonText}>Tocar</Text>
+                {isLoading ? (
+                    <ActivityIndicator color="white" />
+                ) : (
+                    <Text style={styles.buttonText}>Tocar</Text>
+                )}
             </TouchableOpacity>
 
             <TouchableOpacity 
@@ -398,9 +508,11 @@ export default function ScalePlayer({ sequence, onTick, onPlayStateChange, compa
   );
 }
 
+export default React.memo(ScalePlayer);
+
 const createStyles = (theme: ThemeColors, compact: boolean) => StyleSheet.create({
   container: {
-    padding: compact ? 8 : 14,
+    padding: compact ? 8 : 20,
     backgroundColor: theme.card, 
     borderRadius: compact ? 12 : 18,
     borderWidth: 1,
@@ -409,7 +521,9 @@ const createStyles = (theme: ThemeColors, compact: boolean) => StyleSheet.create
     shadowOpacity: 0.1,
     shadowRadius: compact ? 4 : 12,
     shadowOffset: { width: 0, height: compact ? 2 : 6 },
-    elevation: 2
+    elevation: 2,
+    flex: 1,
+    justifyContent: 'space-between'
   },
   // Compact Styles
   compactRow: {
@@ -539,33 +653,31 @@ const createStyles = (theme: ThemeColors, compact: boolean) => StyleSheet.create
     fontWeight: 'bold'
   },
   controlsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: 24,
     marginBottom: 15,
-    flexWrap: 'wrap',
-    gap: 12,
   },
   buttonsGroup: {
     flexDirection: 'row',
-    gap: 8,
-    flexWrap: 'wrap',
+    gap: 16,
+    justifyContent: 'center',
   },
   playButton: {
     backgroundColor: theme.success,
-    paddingVertical: 10,
+    paddingVertical: 12,
     paddingHorizontal: 16,
     borderRadius: 10,
-    minWidth: 80,
+    minWidth: 100,
     flex: 1,
     alignItems: 'center',
   },
   stopButton: {
     backgroundColor: theme.error,
-    paddingVertical: 10,
+    paddingVertical: 12,
     paddingHorizontal: 16,
     borderRadius: 10,
-    minWidth: 80,
+    minWidth: 100,
     flex: 1,
     alignItems: 'center',
   },
@@ -601,81 +713,46 @@ const createStyles = (theme: ThemeColors, compact: boolean) => StyleSheet.create
     paddingVertical: 8,
     paddingHorizontal: 10,
     backgroundColor: theme.chipBg,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: theme.border
+    borderRadius: 6
   },
   bpmBtnText: {
     color: theme.text,
-    fontSize: 14,
-    fontWeight: '600',
+    fontWeight: 'bold',
+    fontSize: 16
   },
   bpmDisplay: {
-    color: theme.text,
     fontSize: 18,
     fontWeight: 'bold',
-    marginHorizontal: 14,
-    minWidth: 44,
-    textAlign: 'center',
+    color: theme.text,
+    minWidth: 60,
+    textAlign: 'center'
   },
   modeContainer: {
-    marginTop: 5
-  },
-  modeRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 5
-  },
-  modeChip: {
-    flexGrow: 1,
-    minWidth: '30%',
-    paddingVertical: 8,
-    borderRadius: 4,
-    backgroundColor: theme.chipBg,
-    borderWidth: 1,
-    borderColor: theme.border,
-    alignItems: 'center'
-  },
-  modeChipActive: {
-    backgroundColor: theme.chipSelectedBg,
-    borderColor: theme.chipSelectedBg,
-  },
-  modeText: {
-    color: theme.chipText,
-    fontSize: 12,
-    fontWeight: '600',
-    textAlign: 'center',
-  },
-  modeTextActive: {
-    color: theme.chipSelectedText,
-    fontSize: 12,
-    fontWeight: '700'
+      marginTop: 10,
   },
   segmentRow: {
-    flexDirection: 'row',
-    backgroundColor: theme.background,
-    borderRadius: 8,
-    padding: 2,
-    borderWidth: 1,
-    borderColor: theme.border,
+      flexDirection: 'row',
+      backgroundColor: theme.surface,
+      borderRadius: 10,
+      padding: 4,
+      borderWidth: 1,
+      borderColor: theme.border
   },
   segmentItem: {
-    flex: 1,
-    paddingVertical: 8,
-    alignItems: 'center',
-    borderRadius: 6,
+      flex: 1,
+      paddingVertical: 8,
+      alignItems: 'center',
+      borderRadius: 8,
   },
   segmentItemActive: {
-    backgroundColor: theme.chipSelectedBg,
+      backgroundColor: theme.primary,
   },
   segmentText: {
-    fontSize: 12,
-    fontWeight: '500',
-    color: theme.textSecondary,
+      fontSize: 12,
+      fontWeight: '600',
+      color: theme.textSecondary,
   },
   segmentTextActive: {
-    color: theme.chipSelectedText,
-    fontWeight: '700',
-  },
+      color: '#fff',
+  }
 });

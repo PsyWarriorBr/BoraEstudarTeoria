@@ -46,6 +46,24 @@ export function getPitchFromFrequency(frequency: number): PitchResult | null {
   };
 }
 
+export function getPitchFromFrequencyA4(frequency: number, a4: number): PitchResult | null {
+  if (frequency <= 0) return null;
+  const midiNumFloat = 69 + 12 * Math.log2(frequency / a4);
+  const midiNum = Math.round(midiNumFloat);
+  const noteIndex = midiNum % 12;
+  const noteName = NOTES[noteIndex];
+  const octave = Math.floor(midiNum / 12) - 1;
+  const targetFrequency = a4 * Math.pow(2, (midiNum - 69) / 12);
+  const cents = 1200 * Math.log2(frequency / targetFrequency);
+  return {
+    noteName,
+    octave,
+    frequency,
+    cents: Math.round(cents),
+    deviation: frequency - targetFrequency
+  };
+}
+
 /**
  * Auto-Correlation Algorithm to detect pitch
  * Optimized for real-time usage with reasonable buffer sizes (e.g., 2048 or 4096)
@@ -133,7 +151,10 @@ export function calculateRMS(buffer: Float32Array): number {
  */
 export function detectPitchRobust(buffer: Float32Array, sampleRate: number): AudioAnalysisResult {
     const SIZE = buffer.length;
-    const MAX_SAMPLES = Math.floor(SIZE / 2);
+    // Otimização: Usar apenas metade do buffer para correlação (janela deslizante)
+    // para garantir que tenhamos dados "futuros" para multiplicar.
+    // Mas na verdade, para buffer fixo, podemos usar (SIZE - lag).
+    
     const MIN_FREQUENCY = 60;
     const MAX_FREQUENCY = 1200;
     
@@ -145,58 +166,105 @@ export function detectPitchRobust(buffer: Float32Array, sampleRate: number): Aud
         return { pitch: null, rms };
     }
 
-    // Autocorrelation with normalization (simplified)
-    const correlations = new Float32Array(MAX_SAMPLES);
-    const minLag = Math.floor(sampleRate / MAX_FREQUENCY);
-    const maxLag = Math.min(Math.floor(sampleRate / MIN_FREQUENCY), MAX_SAMPLES - 1);
+    // --- OTIMIZAÇÃO: Downsampling para busca grossa (Coarse Search) ---
+    // Fator 4 reduz a complexidade em ~16x
+    const DOWN_FACTOR = 4;
+    const effSampleRate = sampleRate / DOWN_FACTOR;
+    const dsSize = Math.floor(SIZE / DOWN_FACTOR);
+    const downsampled = new Float32Array(dsSize);
     
-    // Calculate correlations
-    for (let lag = 0; lag < MAX_SAMPLES; lag++) {
-        let sum = 0;
-        for (let i = 0; i < MAX_SAMPLES; i++) {
-            sum += buffer[i] * buffer[i + lag];
-        }
-        correlations[lag] = sum;
+    for (let i = 0; i < dsSize; i++) {
+        downsampled[i] = buffer[i * DOWN_FACTOR];
     }
 
-    // Find the first major peak
-    // We ignore the peak at lag 0 (which is perfect correlation)
-    // We look for the first peak that descends and then ascends
+    const minLagDs = Math.floor(effSampleRate / MAX_FREQUENCY);
+    const maxLagDs = Math.floor(effSampleRate / MIN_FREQUENCY);
     
-    let d = 0;
-    while (correlations[d] > correlations[d+1]) d++; // Go down the initial slope
-    const start = Math.max(d, minLag);
+    // Coarse Autocorrelation
+    // Precisamos buscar picos no sinal decimado
+    let bestCoarseLag = -1;
+    let maxCoarseCorr = -1;
+
+    // Janela de correlação no decimado
+    // Usamos metade do buffer decimado para correlacionar
+    const corrLenDs = Math.floor(dsSize / 2);
+
+    for (let lag = minLagDs; lag <= maxLagDs; lag++) {
+        let sum = 0;
+        for (let i = 0; i < corrLenDs; i++) {
+            sum += downsampled[i] * downsampled[i + lag];
+        }
+        
+        // Simples detecção de pico (poderíamos usar NSDF, mas vamos manter simples e rápido)
+        if (sum > maxCoarseCorr) {
+            maxCoarseCorr = sum;
+            bestCoarseLag = lag;
+        }
+    }
+
+    // Se não achou nada razoável
+    if (bestCoarseLag === -1) {
+         return { pitch: null, rms };
+    }
+
+    // --- Refinamento (Fine Search) ---
+    // O pico real está por perto de bestCoarseLag * DOWN_FACTOR
+    // Vamos buscar +/- DOWN_FACTOR * 2 ao redor
+    const centerLag = bestCoarseLag * DOWN_FACTOR;
+    const searchRadius = DOWN_FACTOR * 2;
+    
+    const minFineLag = Math.max(Math.floor(sampleRate / MAX_FREQUENCY), centerLag - searchRadius);
+    const maxFineLag = Math.min(Math.floor(sampleRate / MIN_FREQUENCY), centerLag + searchRadius, SIZE - 1);
     
     let maxVal = -1;
     let maxPos = -1;
     
-    // Search for peak
-    for (let i = start; i <= maxLag; i++) {
-        if (correlations[i] > correlations[i-1] && correlations[i] > correlations[i+1]) {
-            if (correlations[i] > maxVal) {
-                maxVal = correlations[i];
-                maxPos = i;
-            }
+    // Janela de correlação original
+    // Deve ser consistente com o tamanho usado no coarse (proporcionalmente)
+    // Coarse usou metade do dsSize. Fine deve usar metade do SIZE (ou equivalente).
+    // Para ser seguro e rápido, usamos 1024 amostras (se buffer for 2048)
+    const corrLen = Math.floor(SIZE / 2);
+
+    // Array para guardar correlações locais para interpolação
+    // Precisamos de acesso aleatório ao redor do pico
+    const localCorrs: {[key: number]: number} = {};
+
+    for (let lag = minFineLag; lag <= maxFineLag; lag++) {
+        let sum = 0;
+        for (let i = 0; i < corrLen; i++) {
+            sum += buffer[i] * buffer[i + lag];
+        }
+        localCorrs[lag] = sum;
+        
+        if (sum > maxVal) {
+            maxVal = sum;
+            maxPos = lag;
         }
     }
     
     if (maxPos !== -1) {
-        // Parabolic Interpolation
-        const y1 = correlations[maxPos - 1];
-        const y2 = correlations[maxPos];
-        const y3 = correlations[maxPos + 1];
+        // Verificar se é realmente um pico local (maior que vizinhos)
+        const prev = localCorrs[maxPos - 1] || 0;
+        const next = localCorrs[maxPos + 1] || 0;
         
-        const offset = (y1 - y3) / (2 * (y1 - 2 * y2 + y3));
-        const truePeriod = maxPos + offset;
-        
-        const freq = sampleRate / truePeriod;
-        
-        // Filter out of range
-        if (freq >= MIN_FREQUENCY && freq <= MAX_FREQUENCY) {
-            const pitch = getPitchFromFrequency(freq);
-            return { pitch, rms };
+        if (maxVal > prev && maxVal > next) {
+             // Parabolic Interpolation
+            const y1 = prev;
+            const y2 = maxVal;
+            const y3 = next;
+            
+            const offset = (y1 - y3) / (2 * (y1 - 2 * y2 + y3));
+            const truePeriod = maxPos + offset;
+            
+            const freq = sampleRate / truePeriod;
+            
+            // Filter out of range
+            if (freq >= MIN_FREQUENCY && freq <= MAX_FREQUENCY) {
+                const pitch = getPitchFromFrequency(freq);
+                return { pitch, rms };
+            }
         }
     }
-
+    
     return { pitch: null, rms };
 }
