@@ -13,6 +13,7 @@ interface Props {
   onTick?: (index: number) => void;
   onPlayStateChange?: (isPlaying: boolean) => void;
   compact?: boolean;
+  forcedMode?: ExecutionMode; // Allow parent to force a mode (e.g. 'up' for Arpeggios)
 }
 
 export type ExecutionMode = 'up' | 'down' | 'pingpong';
@@ -35,13 +36,17 @@ const NoteDisplay = forwardRef<NoteDisplayHandle, { style: any }>((props, ref) =
     );
 });
 
-const ScalePlayer = ({ sequence, onTick, onPlayStateChange, compact = false }: Props) => {
+const ScalePlayer = ({ sequence, onTick, onPlayStateChange, compact = false, forcedMode }: Props) => {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme, compact), [theme, compact]);
 
   // State
   const [bpm, setBpm] = useState(120);
-  const [mode, setMode] = useState<ExecutionMode>('pingpong');
+  const [internalMode, setInternalMode] = useState<ExecutionMode>('pingpong');
+  
+  // Use forcedMode if provided, otherwise internal state
+  const mode = forcedMode || internalMode;
+
   const [isPlaying, setIsPlaying] = useState(false);
   const [isCountingIn, setIsCountingIn] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -64,9 +69,11 @@ const ScalePlayer = ({ sequence, onTick, onPlayStateChange, compact = false }: P
   const currentRunIdRef = useRef(0); // Prevent race conditions
 
   // Sync State to Refs
-  useEffect(() => { bpmRef.current = bpm; }, [bpm]);
-  useEffect(() => { modeRef.current = mode; }, [mode]);
-  useEffect(() => { onTickRef.current = onTick; }, [onTick]);
+  useEffect(() => {
+    bpmRef.current = bpm;
+    modeRef.current = mode;
+    onTickRef.current = onTick;
+  }, [bpm, mode, onTick]);
   useEffect(() => { 
     isPlayingRef.current = isPlaying;
     isCountingInRef.current = isCountingIn;

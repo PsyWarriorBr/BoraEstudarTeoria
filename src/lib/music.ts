@@ -48,6 +48,8 @@ export interface FretboardNote {
   fret: number;
   noteIndex: number; // 0-11 (C, C#, etc.)
   interval: number; // 0 (Root) to 6 (Major 7th etc) relative to root
+  isRoot?: boolean; // Optional explicit root marker
+  score?: number; // Optional scoring for algorithm
 }
 
 // Single source of truth for MIDI calculation

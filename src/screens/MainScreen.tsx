@@ -68,7 +68,7 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
   const [modeIndex, setModeIndex] = useState(0);
   const [harmonicFieldType, setHarmonicFieldType] = useState<ChordType>('triad');
   const [selectedChordIndex, setSelectedChordIndex] = useState<number | null>(null); // Ionian
-  const [scaleType, setScaleType] = useState<'diatonic' | 'pentatonic'>('diatonic');
+  const [scaleType, setScaleType] = useState<'diatonic' | 'pentatonic' | 'arpeggio'>('diatonic');
   const [pentatonicSubType, setPentatonicSubType] = useState<PentatonicType>('major');
   const [pentatonicPattern, setPentatonicPattern] = useState(1);
   const [showBlueNote, setShowBlueNote] = useState(false);
@@ -118,7 +118,9 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
     if (scaleType === 'pentatonic') {
         return getPentatonicSpelling(rootNoteIndex, pentatonicSubType, accidentalPreference);
     }
-    const result = getModeSpelling(rootNoteIndex, modeIndex);
+    // For Arpeggio, always use Ionian (Mode 0) as base context
+    const effectiveMode = scaleType === 'arpeggio' ? 0 : modeIndex;
+    const result = getModeSpelling(rootNoteIndex, effectiveMode);
     return result;
   }, [rootNoteIndex, modeIndex, scaleType, pentatonicSubType, accidentalPreference]);
 
@@ -132,9 +134,98 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
       return 0; 
   }, [modeIndex, scaleType]);
 
+  useEffect(() => {
+    if (scaleType === 'arpeggio') {
+        setSelectedChordIndex(0);
+    }
+  }, [scaleType]);
+
   const shapeData = useMemo(() => {
     if (scaleType === 'diatonic') {
         return generate3NPS(rootNoteIndex, modeIndex, deterministicHint);
+    } else if (scaleType === 'arpeggio') {
+        // [FEATURE] Fixed Anchor Logic for Arpeggios (5th String / A String)
+        const currentChordIndex = selectedChordIndex !== null ? selectedChordIndex : 0;
+        
+        // 1. Define Base Anchors for C Major on 5th String (String Index 1)
+        // I(C)=3, ii(D)=5, iii(E)=7, IV(F)=8, V(G)=10, vi(A)=12, vii(B)=14
+        const C_MAJOR_ANCHORS = [3, 5, 7, 8, 10, 12, 14];
+        const baseAnchor = C_MAJOR_ANCHORS[currentChordIndex];
+        
+        // 2. Calculate Offset & Final Anchor
+        // Offset = Key Root (C=0, C#=1, etc.)
+        let anchorFret = baseAnchor + rootNoteIndex;
+        
+        // 3. Wrap to valid fretboard range
+        // Standard guitar neck usually goes up to 22 or 24.
+        // We want to keep shapes accessible.
+        while (anchorFret > 17) anchorFret -= 12; // Adjusted limit to ensure shape fits
+        while (anchorFret < 3) anchorFret += 12;
+
+        // 4. Determine Chord Quality & Shape
+        // Qualities for Major Scale: I=Maj, ii=Min, iii=Min, IV=Maj, V=Maj, vi=Min, vii=Dim
+        const qualities = ['major', 'minor', 'minor', 'major', 'major', 'minor', 'dim'];
+        let quality = qualities[currentChordIndex];
+        
+        // Adjust for Tetrads
+        if (harmonicFieldType === 'tetrad') {
+            if (currentChordIndex === 0 || currentChordIndex === 3) quality = 'maj7'; // I, IV
+            else if (currentChordIndex === 4) quality = 'dom7'; // V
+            else if (currentChordIndex === 6) quality = 'm7b5'; // vii
+            else quality = 'm7'; // ii, iii, vi
+        }
+
+        // Define "A Shape" Patterns (Relative to Anchor on 5th String)
+        // Format: {s: stringIndex, f: fretDelta, d: degreeIndex(0=R,2=3rd,4=5th,6=7th)}
+        // String Index: 1=A, 2=D, 3=G, 4=B, 5=E
+        // Note: Playback Sequence is derived directly from this array order.
+        const ARPEGGIO_SHAPES: Record<string, {s:number, f:number, d:number}[]> = {
+            major:  [{s:1,f:0,d:0}, {s:2,f:-1,d:2}, {s:2,f:2,d:4}, {s:3,f:2,d:0}, {s:4,f:2,d:2}, {s:5,f:0,d:4}], // R, 3, 5, R, 3, 5
+            minor:  [{s:1,f:0,d:0}, {s:2,f:-2,d:2}, {s:2,f:2,d:4}, {s:3,f:2,d:0}, {s:4,f:1,d:2}, {s:5,f:0,d:4}], // R, b3, 5, R, b3, 5
+            dim:    [{s:1,f:0,d:0}, {s:2,f:-2,d:2}, {s:2,f:1,d:4}, {s:3,f:2,d:0}, {s:4,f:1,d:2}, {s:5,f:-1,d:4}], // R, b3, b5, R, b3, b5
+            maj7:   [{s:1,f:0,d:0}, {s:2,f:-1,d:2}, {s:2,f:2,d:4}, {s:3,f:1,d:6}, {s:3,f:2,d:0}, {s:4,f:2,d:2}, {s:5,f:0,d:4}, {s:5,f:4,d:6}], // R, 3, 5, 7, R, 3, 5, 7
+            m7:     [{s:1,f:0,d:0}, {s:2,f:-2,d:2}, {s:2,f:2,d:4}, {s:3,f:0,d:6}, {s:3,f:2,d:0}, {s:4,f:1,d:2}, {s:5,f:0,d:4}, {s:5,f:3,d:6}], // R, b3, 5, b7, R, b3, 5, b7
+            dom7:   [{s:1,f:0,d:0}, {s:2,f:-1,d:2}, {s:2,f:2,d:4}, {s:3,f:0,d:6}, {s:3,f:2,d:0}, {s:4,f:2,d:2}, {s:5,f:0,d:4}, {s:5,f:3,d:6}], // R, 3, 5, b7, R, 3, 5, b7
+            m7b5:   [{s:1,f:0,d:0}, {s:2,f:-2,d:2}, {s:2,f:1,d:4}, {s:3,f:0,d:6}, {s:3,f:2,d:0}, {s:4,f:1,d:2}, {s:5,f:-1,d:4}, {s:5,f:3,d:6}], // R, b3, b5, b7, R, b3, b5, b7
+        };
+
+        const shapeTemplate = ARPEGGIO_SHAPES[quality] || ARPEGGIO_SHAPES['major'];
+        
+        let finalNotes: any[] = [];
+        let playbackNotes: number[] = [];
+        
+        shapeTemplate.forEach(item => {
+            const fret = anchorFret + item.f;
+            if (fret < 0 || fret > 24) return; // Basic bound check
+            
+            const midi = getFretMidi(item.s, fret);
+            const pitch = midi % 12;
+            
+            // Calculate Interval relative to Key for naming (Ionian based)
+            // item.d is relative to Chord Root (0, 2, 4, 6)
+            // We need absolute index in Key Scale.
+            const scaleDegreeIndex = (currentChordIndex + item.d) % 7;
+            
+            finalNotes.push({
+                stringIndex: item.s,
+                fret: fret,
+                noteIndex: pitch,
+                interval: scaleDegreeIndex,
+                score: 100, // Fixed shape, high score
+                isRoot: item.d === 0 // Mark roots
+            });
+
+            // For Playback, we want strict adherence to the template order
+            // which is R, 3, 5, (7), R, 3, 5, (7)
+            playbackNotes.push(midi);
+        });
+
+        // 5. Construct Playback Sequence
+        // Use playbackNotes directly (follows template order)
+        // User requested: "O player NÃO pode ordenar por corda/casa/MIDI"
+        const playbackSequence = playbackNotes;
+
+        return { notes: finalNotes, valid: true, playbackSequence };
     } else {
         const pentaNotes = getPentatonicScale(rootNoteIndex, 0, pentatonicSubType);
         const baseResult = generate2NPS(pentaNotes, rootNoteIndex, pentatonicPattern);
@@ -197,7 +288,7 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
 
         return { notes: finalNotes, valid: true };
     }
-  }, [rootNoteIndex, modeIndex, deterministicHint, scaleType, pentatonicSubType, pentatonicPattern, showOctaveRepetition, showBlueNote]);
+  }, [rootNoteIndex, modeIndex, deterministicHint, scaleType, pentatonicSubType, pentatonicPattern, showOctaveRepetition, showBlueNote, selectedChordIndex, harmonicFieldType]);
 
   const shapeNotes = shapeData.notes;
 
@@ -205,10 +296,12 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
     const base =
       scaleType === 'diatonic'
         ? `D|${rootNoteIndex}|${modeIndex}`
+        : scaleType === 'arpeggio'
+        ? `A|${rootNoteIndex}|${selectedChordIndex}|${harmonicFieldType}`
         : `P|${rootNoteIndex}|${pentatonicSubType}|${pentatonicPattern}`;
     const extra = `|oct${showOctaveRepetition ? 1 : 0}|all${showAllNotes ? 1 : 0}|blue${showBlueNote ? 1 : 0}`;
     return base + extra;
-  }, [scaleType, rootNoteIndex, modeIndex, pentatonicSubType, pentatonicPattern, showOctaveRepetition, showAllNotes, showBlueNote]);
+  }, [scaleType, rootNoteIndex, modeIndex, pentatonicSubType, pentatonicPattern, showOctaveRepetition, showAllNotes, showBlueNote, selectedChordIndex, harmonicFieldType]);
 
   useEffect(() => {
     if (!shapeData.valid) return;
@@ -416,6 +509,29 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
                             Pentatônica
                         </Text>
                     </TouchableOpacity>
+                    <TouchableOpacity 
+                        style={[
+                            styles.chip, 
+                            { 
+                                flex: 1, 
+                                height: 44, 
+                                justifyContent: 'center', 
+                                alignItems: 'center', 
+                                marginBottom: 0,
+                                borderRadius: 8
+                            }, 
+                            scaleType === 'arpeggio' && styles.chipActive
+                        ]}
+                        onPress={() => setScaleType('arpeggio')}
+                    >
+                        <Text style={[
+                            styles.chipText, 
+                            { fontSize: 14, fontWeight: '500' }, 
+                            scaleType === 'arpeggio' && { color: '#fff', fontWeight: 'bold' }
+                        ]}>
+                            Arpejos
+                        </Text>
+                    </TouchableOpacity>
                 </View>
             </View>
         );
@@ -437,6 +553,12 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
                 onPress={() => setScaleType('pentatonic')}
             >
                 <Text style={[styles.chipText, compact && { fontSize: 12 }, scaleType === 'pentatonic' && styles.chipTextActive]}>Pentatônica</Text>
+            </TouchableOpacity>
+            <TouchableOpacity 
+                style={[styles.chip, compact && { paddingVertical: 4, height: 32, paddingHorizontal: 8 }, scaleType === 'arpeggio' && styles.chipActive]}
+                onPress={() => setScaleType('arpeggio')}
+            >
+                <Text style={[styles.chipText, compact && { fontSize: 12 }, scaleType === 'arpeggio' && styles.chipTextActive]}>Arpejos</Text>
             </TouchableOpacity>
         </View>
       </View>
@@ -613,14 +735,14 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
       </View>
   );
 
-  const renderHarmonicField = (compact = false, wrap = false) => {
-    if (scaleType !== 'diatonic') return null;
+  const renderHarmonicField = (compact = false, wrap = false, titleOverride?: string) => {
+    if (scaleType !== 'diatonic' && scaleType !== 'arpeggio') return null;
 
     // Safety check
     if (!harmonicField || harmonicField.length === 0) {
         return (
              <View style={[styles.sectionContainer, compact && { marginBottom: 8 }]}>
-                <Text style={[styles.sectionTitle, compact && { marginBottom: 4, fontSize: 13 }]}>Campo Harmônico</Text>
+                <Text style={[styles.sectionTitle, compact && { marginBottom: 4, fontSize: 13 }]}>{titleOverride || 'Campo Harmônico'}</Text>
                 <Text style={{ color: theme.textSecondary, fontSize: 12, fontStyle: 'italic' }}>
                     Carregando ou indisponível para esta escala.
                 </Text>
@@ -628,10 +750,10 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
         );
     }
 
-    const selectedChord = selectedChordIndex !== null ? harmonicField[selectedChordIndex] : null;
+    const selectedChord = harmonicField[(selectedChordIndex !== null ? selectedChordIndex : 0)];
 
     const renderChordItem = (chord: any, idx: number) => {
-        const isSelected = selectedChordIndex === idx;
+        const isSelected = (selectedChordIndex !== null ? selectedChordIndex : 0) === idx;
         return (
             <TouchableOpacity
                 key={`${chord.degreeIndex}-${chord.chordName}`}
@@ -642,8 +764,14 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
                     isSelected && styles.chipActive
                 ]}
                 onPress={async () => {
-                    const willSelect = !isSelected;
-                    setSelectedChordIndex(willSelect ? idx : null);
+                    const willSelect = true; // Always select in Arpeggio mode or if different
+                    if (scaleType === 'arpeggio' || selectedChordIndex !== idx) {
+                        setSelectedChordIndex(idx);
+                    } else {
+                        // Toggle off only in Diatonic mode (optional behavior, keeping simple)
+                        setSelectedChordIndex(null); 
+                        return; // Don't play if deselecting
+                    }
                     
                     if (willSelect) {
                         // Scroll to bottom to show details
@@ -673,7 +801,7 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
 
     return (
       <View style={[styles.sectionContainer, compact && { marginBottom: 8 }]}>
-        <Text style={[styles.sectionTitle, compact && { marginBottom: 4, fontSize: 13 }]}>Campo Harmônico</Text>
+        <Text style={[styles.sectionTitle, compact && { marginBottom: 4, fontSize: 13 }]}>{titleOverride || 'Campo Harmônico'}</Text>
         
         {/* Toggle Triad/Tetrad */}
         <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
@@ -740,8 +868,26 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
       onTick={handleNoteTick} 
       onPlayStateChange={handlePlayStateChange}
       compact={compact}
+      forcedMode={scaleType === 'arpeggio' ? 'up' : undefined}
     />
   );
+
+  // Dedicated memo for Harmonic Field base data (Always Ionian / Parent Key)
+  const harmonicFieldData = useMemo(() => {
+      if (scaleType !== 'diatonic' && scaleType !== 'arpeggio') return null;
+      
+      // Force Mode 0 (Ionian) for Harmonic Field context
+      // This ensures the Harmonic Field always shows the Parent Key chords (I, ii, iii...)
+      // regardless of the currently viewed mode (Dorian, Phrygian, etc.)
+      const baseSpelling = getModeSpelling(rootNoteIndex, 0);
+      
+      const parentPitches = [0, 2, 4, 5, 7, 9, 11].map(i => (rootNoteIndex + i) % 12);
+      
+      return {
+          notes: baseSpelling.scale,
+          pitches: parentPitches
+      };
+  }, [rootNoteIndex, scaleType]);
 
   const scaleDisplayData = useMemo(() => {
     let notes: string[] = [];
@@ -757,6 +903,18 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
            ...parentPitches.slice(effectiveMode),
            ...parentPitches.slice(0, effectiveMode)
        ];
+    } else if (scaleType === 'arpeggio') {
+       // Arpeggio: Show notes of the selected chord
+       // spelling is already forced to Ionian (Mode 0) by previous useMemo fix
+       
+       const currentChordIndex = selectedChordIndex ?? 0;
+       const parentPitches = [0, 2, 4, 5, 7, 9, 11].map(i => (rootNoteIndex + i) % 12);
+       const degreeIndices = harmonicFieldType === 'triad' ? [0, 2, 4] : [0, 2, 4, 6];
+       
+       const indices = degreeIndices.map(offset => (currentChordIndex + offset) % 7);
+       
+       pitches = indices.map(idx => parentPitches[idx]);
+       notes = indices.map(idx => spelling.scale[idx]);
     } else {
        // Pentatonic
        notes = [...spelling.scale];
@@ -780,35 +938,11 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
        }
     }
     return { notes, pitches, blueNoteIndex };
-  }, [scaleType, spelling, rootNoteIndex, modeIndex, pentatonicSubType, showBlueNote]);
-
-  const activeScaleIndex = useMemo(() => {
-    if (!activeNotePosition) return -1;
-    const activeMidi = getFretMidi(activeNotePosition.stringIndex, activeNotePosition.fret);
-    const activePitch = activeMidi % 12;
-    return scaleDisplayData.pitches.indexOf(activePitch);
-  }, [activeNotePosition, scaleDisplayData]);
-
-  // Dedicated memo for Harmonic Field base data (Always Ionian / Parent Key)
-  const harmonicFieldData = useMemo(() => {
-      if (scaleType !== 'diatonic') return null;
-      
-      // Force Mode 0 (Ionian) for Harmonic Field context
-      // This ensures the Harmonic Field always shows the Parent Key chords (I, ii, iii...)
-      // regardless of the currently viewed mode (Dorian, Phrygian, etc.)
-      const baseSpelling = getModeSpelling(rootNoteIndex, 0);
-      
-      const parentPitches = [0, 2, 4, 5, 7, 9, 11].map(i => (rootNoteIndex + i) % 12);
-      
-      return {
-          notes: baseSpelling.scale,
-          pitches: parentPitches
-      };
-  }, [rootNoteIndex, scaleType]);
+  }, [scaleType, spelling, rootNoteIndex, modeIndex, pentatonicSubType, showBlueNote, selectedChordIndex, harmonicFieldType]);
 
   // Harmonic Field Logic
   const harmonicField = useMemo(() => {
-    if (scaleType !== 'diatonic' || !harmonicFieldData) return [];
+    if ((scaleType !== 'diatonic' && scaleType !== 'arpeggio') || !harmonicFieldData) return [];
     return getHarmonicField(harmonicFieldData.notes, harmonicFieldData.pitches, harmonicFieldType);
   }, [scaleType, harmonicFieldData, harmonicFieldType]);
 
@@ -816,6 +950,13 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
   useEffect(() => {
     setSelectedChordIndex(null);
   }, [rootNoteIndex, scaleType]);
+
+  const activeScaleIndex = useMemo(() => {
+    if (!activeNotePosition) return -1;
+    const midi = getFretMidi(activeNotePosition.stringIndex, activeNotePosition.fret);
+    const pitchClass = midi % 12;
+    return scaleDisplayData.pitches.indexOf(pitchClass);
+  }, [activeNotePosition, scaleDisplayData]);
 
   const renderFretboard = (style?: any) => {
     // [FEATURE] Beginner Friendly View for C Ionian
@@ -983,7 +1124,7 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
                                 </View>
                             </View>
 
-                            {/* Mode / Pentatonic Settings */}
+                            {/* Mode / Pentatonic / Arpeggio Settings */}
                             {scaleType === 'diatonic' ? (
                                 <>
                                     {/* Modes - Grid */}
@@ -1010,8 +1151,11 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
                                     {/* Harmonic Field - Compact List */}
                                     {renderHarmonicField(true, true)}
                                 </>
-                            ) : (
+                            ) : scaleType === 'pentatonic' ? (
                                 renderPentatonicSection(true)
+                            ) : (
+                                /* Arpeggios */
+                                renderHarmonicField(true, true, 'Arpejos')
                             )}
                             
                             {/* Extra Toggles - Removed as it moved to header */}
@@ -1121,6 +1265,15 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
                                 </View>
                             )}
 
+                            {/* Arpeggio Section */}
+                            {scaleType === 'arpeggio' && (
+                                <View style={{ width: '95%', maxWidth: 1100, alignSelf: 'center', marginTop: 16, marginBottom: 16 }}>
+                                    <View style={styles.card}>
+                                        {renderHarmonicField(isCompactHeight, true, 'Arpejos')}
+                                    </View>
+                                </View>
+                            )}
+
                             {/* Bottom: Mode Selector (Swapped from Top) */}
                             {scaleType === 'diatonic' && (
                                 <View style={{ width: '95%', maxWidth: 1100, alignSelf: 'center', marginTop: isCompactHeight ? 2 : 5 }}>
@@ -1184,8 +1337,13 @@ export default function MainScreen(props: { onNavigateToTuner: () => void }) {
                                         {renderHarmonicField(isMobile, true)}
                                     </View>
                                 </>
-                            ) : (
+                            ) : scaleType === 'pentatonic' ? (
                                 renderPentatonicSection(isMobile)
+                            ) : (
+                                /* Arpeggios */
+                                <View style={{ marginTop: 8 }}>
+                                    {renderHarmonicField(isMobile, true, 'Arpejos')}
+                                </View>
                             )}
                         </View>
                    </View>

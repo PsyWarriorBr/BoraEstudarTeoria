@@ -454,7 +454,7 @@ const GridCell = React.memo(({
     const noteIndex = getFretMidi(strIndex, fret) % 12;
     const isShape = !!shapeNote;
     const isBlueNote = isShape && shapeNote?.interval === 99;
-    const isRoot = isShape && shapeNote?.interval === 0;
+    const isRoot = isShape && (shapeNote?.isRoot !== undefined ? shapeNote.isRoot : shapeNote?.interval === 0);
     const isVisible = isShape || showAllNotes;
     const isFret0Shape = fret === 0 && isShape;
 
